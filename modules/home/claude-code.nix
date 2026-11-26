@@ -330,6 +330,38 @@
         Stop after the report and wait for me to say which fixes to apply.
       '';
 
+      # /harvest — frontrow profile only: it needs the claude.ai Harvest
+      # connector, and only that profile enables claude.ai connectors.
+      harvestSkill = ''
+        ---
+        name: harvest
+        description: Drafts the user's Harvest time entries for a day or week from the Claude Code prompt log and git commits, then logs them through the claude.ai Harvest connector after approval. Use for "harvest for yesterday", "timesheet", "log my hours" or a Harvest report.
+        argument-hint: "[yesterday | today | week | YYYY-MM-DD]"
+        ---
+
+        Draft Harvest time entries for $ARGUMENTS (default: yesterday), show them, and log them only after the user says yes. Logged time is billable and visible to managers, so never write before approval, and re-read the entry the tool returns.
+
+        ## Estimate the hours
+
+        - Prompts: `$CLAUDE_CONFIG_DIR/history.jsonl` (one JSON object per line; `timestamp` in ms, `project`, `display`). Use the Europe/Berlin timezone.
+        - A working day runs 07:00 to 07:00 the next morning, so a session past midnight counts for the day it started.
+        - Split the day's prompts into blocks at gaps over 45 minutes. Each block counts from first to last prompt plus 0.25 h. Round the day to a quarter hour.
+        - Map the time to tickets by reading the prompts against the user's commits in that window: `git log --all --author=<git user.name>` in the repos the prompts' `project` paths name; the ticket is the commit's `Asana:` trailer. Rebased commits keep old author dates, so judge time from prompts, not commit times.
+        - Say what the log cannot see: meetings, and gaps where agents ran unattended. Ask about meetings rather than guessing.
+
+        ## Shape the entry
+
+        Read the user's last two weeks of entries first (`list_time_entries`; it returns every user the account can see, so filter by the user's own name), copy their project, task and note style, and check what the day already holds so nothing is logged twice.
+
+        As of November 2026 that shape is:
+        - One development entry per day on project "Catapult - AI - Content Generation - Chat Assistants" (39251592), task "0 - Software Development {DEV}" (11832364).
+        - Notes are one line per ticket: `- Team Core Time`, then `- Ticket: CAT-<n> <short title>`.
+        - Meetings are separate entries on project "Internal" (15479918), task "Meeting" (8724272).
+        - Monday: "Portfolio AI Weekly release notes", 0.5 h, its own development entry.
+
+        Present the draft as hours plus the notes in a code block, so it can also be pasted by hand. Then log with `log_time` once approved.
+      '';
+
       # Appended to CLAUDE.md for the frontrow profile only.
       frontrowClaudeMd = ''
 
@@ -501,6 +533,7 @@
           };
           files = claudeUserFiles // {
             "CLAUDE.md".text = claudeMd + frontrowClaudeMd;
+            "skills/harvest/SKILL.md".text = harvestSkill;
           };
         };
       };
