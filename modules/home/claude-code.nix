@@ -336,7 +336,7 @@
         ---
         name: harvest
         description: Drafts the user's Harvest time entries for a day or week from the Claude Code prompt log and git commits, then logs them through the claude.ai Harvest connector after approval. Use for "harvest for yesterday", "timesheet", "log my hours" or a Harvest report.
-        argument-hint: "[yesterday | today | week | YYYY-MM-DD]"
+        argument-hint: "[yesterday | today | week | YYYY-MM-DD | summary]"
         ---
 
         Draft Harvest time entries for $ARGUMENTS (default: yesterday), show them, and log them only after the user says yes. Logged time is billable and visible to managers, so never write before approval, and re-read the entry the tool returns.
@@ -360,6 +360,15 @@
         - Monday: "Portfolio AI Weekly release notes", 0.5 h, its own development entry.
 
         Present the draft as hours plus the notes in a code block, so it can also be pasted by hand. Then log with `log_time` once approved.
+
+        ## Show the breakdown
+
+        After any entry is logged or updated, and whenever the argument is `summary` (then draft nothing, only show the breakdown), re-read the user's own entries for the current month (`list_time_entries` with their `user_ids`, from the 1st to today) and show:
+        - Month to date: total hours, and hours per project/task.
+        - Per week: one row per ISO week (Monday to Sunday) that falls in the month, with its total. A week that starts in the previous month counts only its days in this month; say so in the row.
+        - Current week: one row per day from Monday to today with its hours, a workday with nothing logged shown as `0`, and the week's total.
+
+        Show them as tables. Count from the entries Harvest returns, never from the draft.
       '';
 
       # Appended to CLAUDE.md for the frontrow profile only.
