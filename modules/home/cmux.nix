@@ -44,7 +44,7 @@
         text = builtins.readFile ./cmux/sessions-lib.sh + builtins.readFile ./cmux/cs.sh;
       };
     in
-    lib.mkIf pkgs.stdenv.isDarwin {
+    lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       home.packages = [
         cmux
         cw

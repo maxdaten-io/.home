@@ -32,6 +32,6 @@
       };
     in
     {
-      home.packages = lib.optionals pkgs.stdenv.isDarwin [ apfel ];
+      home.packages = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ apfel ];
     };
 }

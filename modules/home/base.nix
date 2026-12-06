@@ -34,7 +34,7 @@ in
         # wireshark # broken on darwin https://github.com/NixOS/nixpkgs/issues/362416
       ];
 
-      isDarwin = pkgs.stdenv.isDarwin;
+      isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
     in
     {
       home.stateVersion = "26.05";
@@ -78,7 +78,7 @@ in
           fd
           rename
           tldr
-          gemini-cli
+          antigravity-cli # agy
 
           mgrep
           spec-kit
@@ -120,7 +120,7 @@ in
           # MCP
           terraform-mcp-server
         ]
-        ++ lib.optionals (pkgs.stdenv.isDarwin) darwinPackages;
+        ++ lib.optionals (pkgs.stdenv.hostPlatform.isDarwin) darwinPackages;
 
       # Let Home Manager install and manage itself.
       programs.home-manager.enable = true;
@@ -141,7 +141,7 @@ in
       services.ollama.enable = true;
 
       home.sessionVariables = {
-        EDITOR = if pkgs.stdenv.isDarwin then "zeditor --new --wait" else "vim";
+        EDITOR = if pkgs.stdenv.hostPlatform.isDarwin then "zeditor --new --wait" else "vim";
       };
     };
 }

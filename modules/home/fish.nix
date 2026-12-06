@@ -7,7 +7,7 @@
       ...
     }:
     let
-      isDarwin = pkgs.stdenv.isDarwin;
+      isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
       trace = false; # like set -x
     in
     {
@@ -69,7 +69,7 @@
           br = "broot";
           ls = "${pkgs.lsd}/bin/lsd -l";
           zed = "zeditor";
-          agy = "/Applications/Antigravity.app/Contents/MacOS/Electron";
+          antigravity = "/Applications/Antigravity.app/Contents/MacOS/Electron";
           dev = "devenv shell -- $SHELL";
           claude-yolo = "claude --allow-dangerously-skip-permissions";
         };
