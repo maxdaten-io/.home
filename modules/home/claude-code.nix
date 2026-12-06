@@ -247,6 +247,12 @@
           url = "git@github.com:maxdaten-io/claude-plugins.git";
         };
         enabledPlugins."dev-team@maxdaten-io-plugins" = true;
+        # Its skills call the `bbq-me` command in home.packages below.
+        extraKnownMarketplaces.bbq-me.source = {
+          source = "github";
+          repo = "christ0pher/bbq-me";
+        };
+        enabledPlugins."bbq-me@bbq-me" = true;
         # Events nothing else uses: jq `*` replaces arrays wholesale, and
         # Stop/PostToolUse hold superset's and the statusline's hooks.
         # Notification fires when a turn ends waiting on you, so a PR opened
@@ -368,6 +374,13 @@
       home.packages = with pkgs; [
         notebooklm
         rex-claude-restore
+        # v0.1.1. uvx because nixpkgs lacks its exact dependency pins; bump
+        # together with the bbq-me plugin.
+        (writeShellScriptBin "bbq-me" ''
+          exec ${uv}/bin/uvx --no-python-downloads --python ${python314}/bin/python3.14 \
+            --from git+https://github.com/christ0pher/bbq-me@3e2204dff176b7a67c7aa5b42c591002fb24308a \
+            bbq-me "$@"
+        '')
         # Rex only sets REX_BIN_DIR; the skill and hook above call a bare `rex`.
         (writeShellScriptBin "rex" ''
           exec "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" "$@"
