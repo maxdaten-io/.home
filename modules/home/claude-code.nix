@@ -499,6 +499,7 @@
                 --set-default CLAUDE_CODE_SHELL "${pkgs.bash}/bin/bash" \
                 --run 'export GITHUB_PERSONAL_ACCESS_TOKEN=$(security find-generic-password -s "github-pat" -w 2>/dev/null)' \
                 --run 'if [ -z "''${CLAUDE_CONFIG_DIR:-}" ]; then case "$PWD/" in "$HOME/Developer/frontrow/"*) export CLAUDE_CONFIG_DIR="$HOME/.claude-frontrow" ;; esac; fi' \
+                --run 'source ${pkgs.replaceVars ./claude-code/devenv-env.sh { inherit (pkgs) coreutils git; }}' \
                 --prefix PATH : "${
                   pkgs.lib.makeBinPath (
                     [
