@@ -18,13 +18,13 @@
 
       notebooklm = pkgs.python312Packages.buildPythonApplication rec {
         pname = "notebooklm-py";
-        version = "0.8.6";
+        version = "0.8.7";
         pyproject = true;
 
         src = pkgs.fetchPypi {
           pname = "notebooklm_py";
           inherit version;
-          hash = "sha256-UaUKi0y5QlFHk+zSdoIonbme/OR1jRyzC+Is9SouSSU=";
+          hash = "sha256-WaHSa4fG/uPOGAnrs/+zZDVWf9qzVefkd1Gojk6+eXY=";
         };
 
         build-system = with pkgs.python312Packages; [
