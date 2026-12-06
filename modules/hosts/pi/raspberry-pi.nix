@@ -29,7 +29,10 @@ in
       # sd-image module forces the generational "kernel" bootloader, which keeps
       # every generation's kernel+initrd there — the existing card's FIRMWARE
       # partition is 128 MiB, a few generations would fill it.
-      boot.loader.raspberry-pi.bootloader = lib.mkForce "kernelboot";
+      # The suffix only silences the deprecation warning; same installer as
+      # "kernelboot". Upstream will delete it eventually: drop this override at
+      # the next reflash, new images get a 1 GiB FIRMWARE partition.
+      boot.loader.raspberry-pi.bootloader = lib.mkForce "kernelboot-legacy-unsupported";
 
       # The SD-image module pulls in profiles/base.nix, which enables zfs: an
       # out-of-tree module build against the vendor kernel, never used here.
