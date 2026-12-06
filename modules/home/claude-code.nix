@@ -208,14 +208,14 @@
       auditSkillsSkill = ''
         ---
         name: audit-skills
-        description: Audits the project's Agent Skills (and CLAUDE.md) against Anthropic's skill-authoring and Fable 5 prompting guidance, then proposes evidence-backed fixes without applying them.
+        description: Audits the project's Agent Skills (and CLAUDE.md) against Anthropic's skill-authoring and current-model prompting guidance, then proposes evidence-backed fixes without applying them.
         disable-model-invocation: true
         argument-hint: "[path or skill name]"
         ---
 
         Audit the Agent Skills in this project against Anthropic's current guidance, and propose fixes. Don't apply anything yet.
 
-        Why: these skills were probably written for older Claude models. Anthropic's Fable 5 guide says skills written for prior models "are often too prescriptive for Claude Fable 5 and can degrade output quality". Fixes that delete text usually beat fixes that add it.
+        Why: these skills were probably written for older Claude models. Anthropic's prompting guidance for current models says skills written for prior models are often too prescriptive and can degrade output quality. Fixes that delete text usually beat fixes that add it.
 
         Scope: $ARGUMENTS. If that is empty, cover every `SKILL.md` and the files it references (look in `.claude/skills/`, plugin folders and anywhere else a `SKILL.md` lives). Also check CLAUDE.md files for the same problems where they apply. If you find no skills, say so and stop.
 
@@ -230,7 +230,7 @@
         - **Structure:** the `SKILL.md` body is under 500 lines. Every reference file is linked directly from `SKILL.md`, never through another reference file. Reference files over 100 lines start with a table of contents. Content is split by topic so unrelated material isn't loaded.
         - **Workflows:** multi-step work that really is ordered has a checklist Claude can copy and a verification step that sends it back on failure. Quality-critical output has a review-and-revise loop. Batch or destructive operations write a plan file and validate it before running.
         - **Scripts:** each script handles its own errors, has no unexplained constants, and says whether Claude should run it or read it. Required packages are stated, not assumed. Note where package installation won't work (the Claude API has no network access).
-        - **Risky instructions on Fable 5:** flag anything that asks Claude to explain its reasoning in the response ("think out loud", "show your reasoning"). On Fable 5 this can trigger a `reasoning_extraction` refusal.
+        - **Reasoning in the response:** flag anything that asks Claude to explain its reasoning in the response ("think out loud", "show your reasoning"). On Fable 5.x, Opus 5/5.5 and Sonnet 5.5 this can trigger a `reasoning_extraction` refusal.
         - **Tooling:** MCP tools are named as `Server:tool`, and paths use forward slashes.
 
         Constraints:
