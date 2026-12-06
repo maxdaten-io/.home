@@ -16,7 +16,7 @@
 
       claude-python = pkgs.python3.withPackages (ps: [ ps.anthropic ]);
 
-      notebooklm = pkgs.python312Packages.buildPythonApplication rec {
+      notebooklm = pkgs.python3Packages.buildPythonApplication rec {
         pname = "notebooklm-py";
         version = "0.8.7";
         pyproject = true;
@@ -27,12 +27,12 @@
           hash = "sha256-WaHSa4fG/uPOGAnrs/+zZDVWf9qzVefkd1Gojk6+eXY=";
         };
 
-        build-system = with pkgs.python312Packages; [
+        build-system = with pkgs.python3Packages; [
           hatchling
           hatch-fancy-pypi-readme
         ];
 
-        dependencies = with pkgs.python312Packages; [
+        dependencies = with pkgs.python3Packages; [
           httpx
           click
           rich
