@@ -371,21 +371,6 @@
         Show them as tables. Count from the entries Harvest returns, never from the draft.
       '';
 
-      # Appended to CLAUDE.md for the frontrow profile only.
-      frontrowClaudeMd = ''
-
-        ## Dev Team
-
-        When a prompt mentions the **dev team**, run the work as a tandem of two
-        subagents, both Opus unless I name another model:
-
-        - **Implementer** — makes the change.
-        - **QA** — independently verifies it against the ask (tests, review, running it)
-          and reports defects back to the implementer; iterate until QA passes.
-
-        Give QA the ask and the diff, not the implementer's conclusions.
-      '';
-
       # home.file entries, relative to each profile's configDir.
       claudeUserFiles = {
         "CLAUDE.md".text = claudeMd;
@@ -426,6 +411,13 @@
         # Injects "explanatory" insight boxes on SessionStart, fighting the
         # Karpathy output style and "brutally direct" in CLAUDE.md.
         enabledPlugins."explanatory-output-style@claude-plugins-official" = false;
+        # Own marketplace (submodule ./claude-plugins). Declared here so every
+        # profile gets it; other plugins from it stay installed by hand.
+        extraKnownMarketplaces.maxdaten-io-plugins.source = {
+          source = "git";
+          url = "git@github.com:maxdaten-io/claude-plugins.git";
+        };
+        enabledPlugins."dev-team@maxdaten-io-plugins" = true;
         # Events nothing else uses: jq `*` replaces arrays wholesale, and
         # Stop/PostToolUse hold superset's and the statusline's hooks.
         # Notification fires when a turn ends waiting on you, so a PR opened
@@ -541,7 +533,6 @@
             DesignSync = true;
           };
           files = claudeUserFiles // {
-            "CLAUDE.md".text = claudeMd + frontrowClaudeMd;
             "skills/harvest/SKILL.md".text = harvestSkill;
           };
         };
