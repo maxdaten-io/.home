@@ -92,5 +92,53 @@
           '') config.claude.profiles
         )
       );
+
+      # enabledPlugins only switches on what is already installed, and the
+      # marketplace clones under plugins/ never refresh themselves. So for each
+      # plugin this module enables that a profile has not installed yet, update
+      # its marketplace once and install it. Installed plugins cost nothing (no
+      # network); a failure only warns, since it needs GitHub access.
+      config.home.activation.claudePlugins = lib.hm.dag.entryAfter [ "claudeSettings" ] (
+        lib.concatStrings (
+          lib.mapAttrsToList (
+            _: p:
+            let
+              ids = lib.attrNames (lib.filterAttrs (_: on: on == true) (p.settings.enabledPlugins or { }));
+              # Marketplace name -> `claude plugin marketplace add` source, for
+              # a profile that has never registered it (update fails there).
+              sources = json.generate "claude-marketplaces.json" (
+                lib.mapAttrs (_: m: if m.source.source == "github" then m.source.repo else m.source.url) (
+                  p.settings.extraKnownMarketplaces or { }
+                )
+              );
+            in
+            lib.optionalString (ids != [ ]) ''
+              claude="${config.home.profileDirectory}/bin/claude"
+              installed="$HOME/${p.configDir}/plugins/installed_plugins.json"
+              updated=" "
+              for id in ${lib.escapeShellArgs ids}; do
+                ${pkgs.jq}/bin/jq -e --arg id "$id" '.plugins[$id]' "$installed" >/dev/null 2>&1 && continue
+                if [ ! -x "$claude" ]; then
+                  echo "claude-code: $claude not found; install $id into ${p.configDir} by hand" >&2
+                  break
+                fi
+                m="''${id#*@}"
+                case "$updated" in
+                  *" $m "*) ;;
+                  *)
+                    src=$(${pkgs.jq}/bin/jq -r --arg m "$m" '.[$m] // empty' ${sources})
+                    run env CLAUDE_CONFIG_DIR="$HOME/${p.configDir}" "$claude" plugin marketplace update "$m" 2>/dev/null \
+                      || { [ -n "$src" ] && run env CLAUDE_CONFIG_DIR="$HOME/${p.configDir}" "$claude" plugin marketplace add "$src"; } \
+                      || echo "claude-code: updating marketplace $m in ${p.configDir} failed" >&2
+                    updated="$updated$m "
+                    ;;
+                esac
+                run env CLAUDE_CONFIG_DIR="$HOME/${p.configDir}" "$claude" plugin install "$id" \
+                  || echo "claude-code: installing $id into ${p.configDir} failed; run: claude plugin install $id" >&2
+              done
+            ''
+          ) config.claude.profiles
+        )
+      );
     };
 }
