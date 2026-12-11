@@ -247,6 +247,7 @@
           url = "git@github.com:maxdaten-io/claude-plugins.git";
         };
         enabledPlugins."dev-team@maxdaten-io-plugins" = true;
+        enabledPlugins."flight-plan@maxdaten-io-plugins" = true;
         # Its skills call the `bbq-me` command in home.packages below.
         extraKnownMarketplaces.bbq-me.source = {
           source = "github";

@@ -42,3 +42,7 @@ Temporary Items
 # Project-local credential scope (see modules/home/gcloud-scope.nix).
 # Holds credentials.db and application_default_credentials.json — never commit.
 .gcloud/
+
+### flight-plan ###
+# Per-checkout pointers to flight-plan artifacts (maxdaten-io-plugins).
+.flight-plan/
