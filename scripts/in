@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run a command in a directory with that directory's own devenv:
+#   bin/in <dir> <cmd> [args...]
+# The nearest devenv.nix up to the git root wins (front-row-ai/infrastructure
+# has its own). Without one, the command runs as is. Copy of
+# ~/Developer/frontrow/bin/in.
+set -euo pipefail
+
+if [ $# -lt 2 ]; then
+	echo "usage: in <dir> <cmd> [args...]" >&2
+	exit 64
+fi
+
+cd -P -- "$1"
+shift
+top=$(git rev-parse --show-toplevel)
+root=$PWD
+while [ ! -f "$root/devenv.nix" ] && [ "$root" != "$top" ]; do root=$(dirname "$root"); done
+[ -f "$root/devenv.nix" ] || exec "$@"
+
+# --clean: a devenv entered from another one keeps the outer one's variables.
+# PATH stays as a fallback behind the devenv profile.
+keep=HOME,USER,TERM,PATH,TMPDIR,SSH_AUTH_SOCK,HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy
+dir=$PWD
+cd "$root"
+# shellcheck disable=SC2016 # expanded by the inner bash
+exec devenv shell --no-tui --clean "$keep" -- bash -c 'cd "$1" && shift && exec "$@"' _ "$dir" "$@"

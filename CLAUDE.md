@@ -5,6 +5,8 @@ Manager, sops-nix.
 
 ## Git Workflow
 
+This section is about `.home` only. In other repos their own CLAUDE.md rules.
+
 **No pull requests for your own changes.** Single-maintainer repo — commit
 directly to `main` and push. Don't create branches or ask whether to open a PR.
 (`.github/workflows/update-flake.yml` opens automated dependency PRs; that bot
@@ -37,6 +39,27 @@ stay green. The Pi is the fragile part: it evaluates on our nixpkgs but takes
 its kernel prebuilt from nvmd/nixos-raspberrypi's own pin, so a nixpkgs bump
 can fail Pi eval on a kernel attribute that pin predates — see the
 `boot.kernelPackages` comment in `modules/hosts/pi/raspberry-pi.nix`.
+
+## Other repos
+
+This is my home repo: sessions start here and also work on sibling checkouts.
+
+- `~/Developer/<owner>/<name>` is `github.com/<owner>/<name>`, for owners
+  `maxdaten-io` and `MaxDaten`; `git remote -v` is the truth, a few differ.
+  Find repos with `gh repo list <owner>`; clone a missing one to that path.
+- Notes and wiki: `~/Developer/MaxDaten/knowledge`.
+- Third-party and client checkouts: `~/Developer/3rd-party/`.
+- Never work in `~/Developer/frontrow`: Front Row has its own home repo there,
+  on the other Claude account.
+- Before working in a repo, read its CLAUDE.md or AGENTS.md, else its README.
+- This session runs in `.home`'s devenv. Run another repo's code and tools,
+  including its `git commit` and `git push` hooks, through that repo's devenv:
+  `~/Developer/.home/scripts/in ~/Developer/maxdaten-io/accretion cargo test`.
+  Don't `cd` into another repo: the Bash tool keeps that cwd for later calls.
+  Use absolute paths and `git -C`; reading, searching and other git need no
+  wrapper.
+- Its hooks, permissions and MCP servers do not load here. For longer work in a
+  single repo, suggest starting Claude in it.
 
 ## Architecture
 
