@@ -141,8 +141,7 @@
         - Smallest change that solves the problem. Touch only what the request implies, match
           surrounding style, skip speculative abstractions.
         - Turn a vague ask into a check that can fail, then make it pass — "fix the bug" means
-          a reproducing test first. For multi-step work, state the plan with a verification per
-          step.
+          a reproducing test first.
         - `main` is always releasable. Never commit broken code to it.
 
         ## Tools and CLIs
