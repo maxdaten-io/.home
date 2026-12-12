@@ -88,19 +88,8 @@
             --prefix PATH : "${pkgs.git}/bin"
         '';
       };
-      # Hook: attach a worktree session's PR to its cmux workspace (see script).
-      # cmux comes from PATH: Home Manager wraps it, nixpkgs doesn't ship it.
-      claude-cmux-pr = pkgs.writeShellApplication {
-        name = "claude-cmux-pr";
-        runtimeInputs = [
-          pkgs.gh
-          pkgs.git
-          pkgs.jq
-        ];
-        text = builtins.readFile ./claude-code/cmux-pr.sh;
-      };
       # Hook: Rex context; session named by profile, tab named by task (see script).
-      # rex comes from PATH, like cmux.
+      # rex comes from PATH: nixpkgs doesn't ship it.
       claude-rex-session-start = pkgs.writeShellApplication {
         name = "claude-rex-session-start";
         runtimeInputs = [ pkgs.jq ];
@@ -155,28 +144,10 @@
         - Subagents default to Opus (`CLAUDE_CODE_SUBAGENT_MODEL=opus` in settings.json).
           Never pass `model: "fable"` to the Agent tool unless I explicitly ask for Fable.
 
-        ## cmux
-
-        `cmux` (macOS terminal/workspace app at `/Applications/cmux.app`, CLI wrapped via Home
-        Manager) drives the *running* app over a Unix socket — the app must be open. Inside a
-        cmux terminal `CMUX_WORKSPACE_ID`/`CMUX_SURFACE_ID` auto-target the current
-        workspace/surface; from any other terminal pass `--workspace`/`--surface`/`--pane`.
-
-        The CLI self-documents for agents — read `cmux --help` and
-        `cmux docs <settings|browser|agents|dock|...>` instead of guessing flags. Two
-        capabilities worth knowing exist:
-
-        - **Browser automation** in a *visible* split — `cmux browser open <url>`, then
-          `snapshot -i`, `click`/`fill`/`eval`/`wait`. Reach for it when eyes on the page help;
-          for headless/CI use `playwright-cli`.
-        - **Pane control**, tmux-style — `cmux send` + `send-key` to drive another pane,
-          `read-screen` to read it back, `list-panes`/`tree` to inspect, `new-split`/`new-pane`
-          to create.
-
         ## Claude Accounts
 
         Two Claude Code accounts are isolated via `CLAUDE_CONFIG_DIR`, selected by
-        the wrapped `claude` binary itself (works from any shell, cmux, GUI): plain
+        the wrapped `claude` binary itself (works from any shell or GUI): plain
         `claude` = private account (`~/.claude`); launched with a CWD under
         `~/Developer/frontrow/` = Front Row work account (`~/.claude-frontrow`).
         A pre-set `CLAUDE_CONFIG_DIR` always wins:
@@ -255,35 +226,24 @@
         enabledPlugins."bbq-me@bbq-me" = true;
         # Events nothing else uses: jq `*` replaces arrays wholesale, and
         # Stop/PostToolUse hold superset's and the statusline's hooks.
-        # Notification fires when a turn ends waiting on you, so a PR opened
-        # in that turn shows up then. `rex skill setup` can't add its SessionStart
-        # hook for the same reason: the next switch would replace the array.
-        hooks =
-          let
-            cmuxPr = {
+        # `rex skill setup` can't add its SessionStart hook for the same reason:
+        # the next switch would replace the array.
+        hooks = {
+          SessionStart = [
+            {
               hooks = [
                 {
                   type = "command";
-                  command = "${claude-cmux-pr}/bin/claude-cmux-pr";
+                  command = "${claude-rex-session-start}/bin/claude-rex-session-start";
+                  timeout = 5;
                 }
               ];
-            };
-          in
-          {
-            SessionStart = [
-              cmuxPr
-              {
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${claude-rex-session-start}/bin/claude-rex-session-start";
-                    timeout = 5;
-                  }
-                ];
-              }
-            ];
-            Notification = [ cmuxPr ];
-          };
+            }
+          ];
+          # Empty, not dropped: a removed key would leave the old cmux PR hook
+          # in settings.json (see ./claude-code-settings.nix).
+          Notification = [ ];
+        };
         statusLine = {
           type = "command";
           command = "~/.claude/statusline-command";
