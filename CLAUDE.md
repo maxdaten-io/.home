@@ -49,6 +49,13 @@ This is my home repo: sessions start here and also work on sibling checkouts.
   Find repos with `gh repo list <owner>`; clone a missing one to that path.
 - Notes and wiki: `~/Developer/MaxDaten/knowledge`.
 - Third-party and client checkouts: `~/Developer/3rd-party/`.
+- Mealie (recipes, meal planning) at https://mealie.p.maxdaten.io:
+  `~/Developer/maxdaten-io/mealie` is our Mealie fork; the deployment, the
+  image generator and the `meal-plan-week` skill are in
+  `~/Developer/maxdaten-io/gitops/onboarding/mealieservice`
+  (`Anghostdy/mealieservice`, a gitops submodule). Groceries are ordered with
+  Picnic, through the `picnic` MCP server in `.mcp.json`
+  (`scripts/picnic-mcp`, account from the Keychain item `mcp-picnic`).
 - Never work in `~/Developer/frontrow`: Front Row has its own home repo there,
   on the other Claude account.
 - Before working in a repo, read its CLAUDE.md or AGENTS.md, else its README.

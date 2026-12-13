@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Start the Picnic MCP server (github.com/ivo-toby/mcp-picnic) with the account
+# from the macOS Keychain, so no password sits in a Claude config file.
+# Keychain item: service "mcp-picnic", account = Picnic login email. Add it with
+#   security add-generic-password -s mcp-picnic -a <email> -w
+# Session and device id persist under ~/.local/state/mcp-picnic, so 2FA is
+# needed only once.
+set -euo pipefail
+
+service=mcp-picnic
+version=1.16.3
+state=${XDG_STATE_HOME:-$HOME/.local/state}/mcp-picnic
+
+account=$(security find-generic-password -s "$service" 2>/dev/null |
+	sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p') || true
+if [ -z "$account" ]; then
+	echo "picnic-mcp: no Keychain item for service '$service'." >&2
+	echo "Add one with: security add-generic-password -s $service -a <email> -w" >&2
+	exit 1
+fi
+
+mkdir -p "$state"
+chmod 700 "$state"
+
+PICNIC_USERNAME=$account
+PICNIC_PASSWORD=$(security find-generic-password -s "$service" -a "$account" -w)
+export PICNIC_USERNAME PICNIC_PASSWORD
+export PICNIC_COUNTRY_CODE=DE
+export PICNIC_SESSION_FILE=$state/session.json
+export PICNIC_DEVICE_FILE=$state/device.json
+
+exec npx -y "mcp-picnic@$version"

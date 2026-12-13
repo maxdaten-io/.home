@@ -35,6 +35,11 @@ in
           DEVENV_ROOT = config.devenv.root;
         };
       };
+      # Picnic groceries (unofficial API); credentials from the Keychain
+      picnic = {
+        type = "stdio";
+        command = "${config.devenv.root}/scripts/picnic-mcp";
+      };
     };
 
     hooks.guard-commit = {
