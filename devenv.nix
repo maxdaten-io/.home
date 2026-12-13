@@ -1,4 +1,9 @@
-{ pkgs, config, ... }:
+{
+  pkgs,
+  lib,
+  config,
+  ...
+}:
 
 let
   guard-commit = pkgs.writeShellApplication {
@@ -41,6 +46,27 @@ in
         command = "${config.devenv.root}/scripts/picnic-mcp";
       };
     };
+
+    # Picnic: Claude fills the cart, Jan checks out. Deny the tools that empty
+    # the cart or fill it from Picnic recipes, change deliveries, or read
+    # payment data.
+    permissions.rules =
+      lib.genAttrs
+        (map (t: "mcp__picnic__picnic_${t}") [
+          "clear_cart"
+          "add_recipe_to_cart"
+          "remove_recipe_from_cart"
+          "set_delivery_slot"
+          "cancel_delivery"
+          "rate_delivery"
+          "send_delivery_invoice_email"
+          "get_payment_profile"
+          "get_wallet_transactions"
+          "get_wallet_transaction_details"
+        ])
+        (_: {
+          deny = [ "" ];
+        });
 
     hooks.guard-commit = {
       hookType = "PreToolUse";
