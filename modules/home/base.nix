@@ -12,7 +12,6 @@ let
     tmux
     programs
     fzf
-    sops
     ghostty
     zed
     zoxide
