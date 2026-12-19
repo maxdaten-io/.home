@@ -1,7 +1,7 @@
 { inputs, ... }:
 {
   flake.modules.darwin."hosts/macbook-pro" =
-    { pkgs, config, ... }:
+    { pkgs, ... }:
     {
       # https://daiderd.com/nix-darwin/manual/index.html
       nixpkgs.hostPlatform = "aarch64-darwin";
@@ -42,8 +42,6 @@
         trusted-users = root @admin
 
         builders-use-substitutes = true
-
-        !include ${config.sops.templates.github-access-token.path}
       '';
 
       # init nix in zsh & fish

@@ -4,7 +4,7 @@ default:
 # `just switch --commit` commits without asking
 [arg("commit", long="commit", value="y")]
 switch commit="":
-    sudo darwin-rebuild switch --flake .
+    sudo env NIX_CONFIG="access-tokens = github.com=$(gh auth token)" darwin-rebuild switch --flake .
     @just _prompt-commit {{commit}}
 
 _prompt-commit answer="":
@@ -34,7 +34,7 @@ _prompt-commit answer="":
 update:
     devenv update
     git add devenv.lock && git commit -m "chore(devenv): Update devenv.lock" || true
-    nix flake update --commit-lock-file
+    NIX_CONFIG="access-tokens = github.com=$(gh auth token)" nix flake update --commit-lock-file
     just _update-and-commit-npm claude-code
     just _update-and-commit-pypi notebooklm
 
