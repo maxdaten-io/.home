@@ -4,7 +4,7 @@ default:
 # `just switch --commit` commits without asking
 [arg("commit", long="commit", value="y")]
 switch commit="":
-    sudo env NIX_CONFIG="access-tokens = github.com=$(gh auth token)" darwin-rebuild switch --flake .
+    NIX_CONFIG="access-tokens = github.com=$(gh auth token)" sudo --preserve-env=NIX_CONFIG darwin-rebuild switch --flake .
     @just _prompt-commit {{commit}}
 
 _prompt-commit answer="":
