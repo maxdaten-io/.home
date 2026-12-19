@@ -347,7 +347,7 @@
         '')
         (
           let
-            claudeCodeVersion = "2.1.345";
+            claudeCodeVersion = "2.1.353";
 
             # Since 2.1.114 the npm package is a stub (`bin/claude.exe`) that a
             # postinstall script replaces with a platform-specific native binary
@@ -359,19 +359,19 @@
             nativePlatforms = {
               "aarch64-darwin" = {
                 suffix = "darwin-arm64";
-                hash = "sha512-fE5Cd9hVACGUHwWNV8/x1f94Zvxo7yyqc+ikFK/1cJ2yrgXVxtZGk6QjjMMaCDb2MdoM4BB8GTpIWzIrbM0Bfw==";
+                hash = "sha512-o5vzf9VKgwPGl5M3l9OFogz26AI/xo+bL+jjc4WxizIz2wy/gGIojT3ea1nX3UaGDK9ay5Ul1G0pKhJ781eE1g==";
               };
               "x86_64-darwin" = {
                 suffix = "darwin-x64";
-                hash = "sha512-6mPVd1ubbzBU1VsyczZLUVt8q/EDLOkCPGRzY65U7CNgMPgktso4K+61mep2tHf6UXwGWMRPbaludRa/aLl14g==";
+                hash = "sha512-x95twWZLgZD3JbnD4ZCreusZGjB6X3PPU20j9LM5AFPeezBOcp5Mv1JBSj+RlrJkgisvnyhDsM63KE0mIMhzJw==";
               };
               "aarch64-linux" = {
                 suffix = "linux-arm64";
-                hash = "sha512-5mhdTtwepDcVBffxmR649nnhUNcaQIhTmE/yw2MTwPoXJMP62Fk5gqPdeeo1LlpQGdZ0L11qgmPvKtXQSKrX5g==";
+                hash = "sha512-iMeS4NTdjNypoqMUR+m/trI72QFVaFtNxKO6WsOHksDU3K+YLNBc759A3dxiz5qfIAxsplElfzlqMQc+GU7qnQ==";
               };
               "x86_64-linux" = {
                 suffix = "linux-x64";
-                hash = "sha512-HcfJXv9E7pq1c+vT5/geTkETr8zO+qcxBuRxbJy4qd+Foo+uNPPs+KUoyn31uby9xWJu9+Y8MrEQOD/AfnzeBg==";
+                hash = "sha512-LLVrbo5J4D4//6I7dIgjByiWa11cKTS4Urj61LyE454PR8oa4jnp9xmDXqTihZ9qd6tvGhVaxwHvUBsM2htqcg==";
               };
             };
 
@@ -390,10 +390,10 @@
 
             src = pkgs.fetchurl {
               url = "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-${finalAttrs.version}.tgz";
-              hash = "sha256-TnpJaEuJJQY8cd9HNjeczQ87bzF2yeVCawWZROe/bVg=";
+              hash = "sha256-7F0BtfG4DMaHC4SWZCWnqOW3eddr1Z7QVk1mXBrikxY=";
             };
 
-            npmDepsHash = "sha256-8qHWalHl1cDyY3vmwbLu3Bk92BYUCSDAyzt99dy4vCQ=";
+            npmDepsHash = "sha256-JfRjA24KRgu9lW1t5ELVVmmQHJLeu+tVAcWsLxl6TbI=";
 
             strictDeps = true;
 
