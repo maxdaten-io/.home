@@ -315,6 +315,7 @@
           configDir = ".claude";
           settings = claudeSettings // {
             disableRemoteControl = false;
+            disableClaudeAiConnectors = false;
           };
           tools = claudeTools;
           files = claudeUserFiles;
