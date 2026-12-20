@@ -303,6 +303,12 @@
         Workflow = true; # (L)
         Write = true; # (L)
       };
+      # ADR-0002 MCP hub: OAuth (CIMD, DCR fallback) on first use via /mcp,
+      # no static headers or keys.
+      mcpHub.hub = {
+        type = "http";
+        url = "https://mcp.betrieb.systems/mcp";
+      };
     in
     {
       # One Claude account per CLAUDE_CONFIG_DIR; the binary wrapper below picks
@@ -319,7 +325,12 @@
           };
           tools = claudeTools;
           files = claudeUserFiles;
+          mcpServers = mcpHub;
+          # Hand-added user-scope servers to retire once the hub serves them
+          # (ADR-0002), e.g. [ "exa" ].
+          mcpRemove = [ ];
         };
+        # No hub on the work account until decided (ADR-0002).
         frontrow = {
           configDir = ".claude-frontrow";
           settings = claudeSettings // {

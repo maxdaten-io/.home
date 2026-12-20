@@ -51,6 +51,16 @@
               default = { };
               description = "home.file entries, keyed relative to configDir.";
             };
+            mcpServers = lib.mkOption {
+              type = lib.types.attrsOf json.type;
+              default = { };
+              description = "User-scope MCP servers (`claude mcp add-json -s user`), name -> entry.";
+            };
+            mcpRemove = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "User-scope MCP server names to remove (hand-added ones Nix retires).";
+            };
           };
         };
 
@@ -90,6 +100,54 @@
               run mv "$tmp" "$f"
             fi
           '') config.claude.profiles
+        )
+      );
+
+      # User-scope MCP servers live in .claude.json, which Claude rewrites
+      # constantly, so they go through Claude's own writer: an entry whose stored
+      # JSON differs is removed and re-added. Like settings keys, a server
+      # dropped from mcpServers stays until it is listed in mcpRemove.
+      #
+      # .claude.json follows CLAUDE_CONFIG_DIR: unset reads ~/.claude.json, set
+      # reads $CLAUDE_CONFIG_DIR/.claude.json. The private profile is started
+      # both ways (plain `claude`; cs/cw/rex resume with
+      # CLAUDE_CONFIG_DIR=~/.claude), so it is written to both files.
+      config.home.activation.claudeMcp = lib.hm.dag.entryAfter [ "claudeSettings" ] (
+        lib.concatStrings (
+          lib.mapAttrsToList (
+            name: p:
+            let
+              servers = json.generate "claude-mcp-${name}.json" p.mcpServers;
+              # "" = CLAUDE_CONFIG_DIR unset, i.e. ~/.claude.json.
+              dirs = [ "$HOME/${p.configDir}" ] ++ lib.optional (p.configDir == ".claude") "";
+              envFor = dir: if dir == "" then "-u CLAUDE_CONFIG_DIR" else ''CLAUDE_CONFIG_DIR="${dir}"'';
+            in
+            lib.optionalString (p.mcpServers != { } || p.mcpRemove != [ ]) (
+              lib.concatMapStrings (dir: ''
+                claude="${config.home.profileDirectory}/bin/claude"
+                cfg="${if dir == "" then "$HOME" else dir}/.claude.json"
+                if [ ! -x "$claude" ]; then
+                  echo "claude-code: $claude not found; MCP servers in $cfg not updated" >&2
+                else
+                  for n in ${lib.escapeShellArgs p.mcpRemove}; do
+                    ${pkgs.jq}/bin/jq -e --arg n "$n" '.mcpServers[$n]' "$cfg" >/dev/null 2>&1 || continue
+                    run env ${envFor dir} "$claude" mcp remove -s user "$n" >/dev/null \
+                      || echo "claude-code: removing MCP server $n from $cfg failed" >&2
+                  done
+                  for n in $(${pkgs.jq}/bin/jq -r 'keys[]' ${servers}); do
+                    want=$(${pkgs.jq}/bin/jq -cS --arg n "$n" '.[$n]' ${servers})
+                    have=$(${pkgs.jq}/bin/jq -cS --arg n "$n" '.mcpServers[$n] // empty' "$cfg" 2>/dev/null || true)
+                    [ "$want" = "$have" ] && continue
+                    if [ -n "$have" ]; then
+                      run env ${envFor dir} "$claude" mcp remove -s user "$n" >/dev/null || true
+                    fi
+                    run env ${envFor dir} "$claude" mcp add-json -s user "$n" "$want" >/dev/null \
+                      || echo "claude-code: adding MCP server $n to $cfg failed" >&2
+                  done
+                fi
+              '') dirs
+            )
+          ) config.claude.profiles
         )
       );
 
