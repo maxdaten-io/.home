@@ -305,7 +305,7 @@
       };
       # ADR-0002 MCP hub: OAuth (CIMD, DCR fallback) on first use via /mcp,
       # no static headers or keys.
-      mcpHub.hub = {
+      mcpHub.hub-betrieb-systems = {
         type = "http";
         url = "https://mcp.betrieb.systems/mcp";
       };
@@ -327,8 +327,8 @@
           files = claudeUserFiles;
           mcpServers = mcpHub;
           # Hand-added user-scope servers to retire once the hub serves them
-          # (ADR-0002), e.g. [ "exa" ].
-          mcpRemove = [ ];
+          # (ADR-0002), e.g. [ "exa" ]. "hub" is the entry's former name.
+          mcpRemove = [ "hub" ];
         };
         # No hub on the work account until decided (ADR-0002).
         frontrow = {
