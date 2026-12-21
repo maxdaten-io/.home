@@ -326,9 +326,12 @@
           tools = claudeTools;
           files = claudeUserFiles;
           mcpServers = mcpHub;
-          # Hand-added user-scope servers to retire once the hub serves them
-          # (ADR-0002), e.g. [ "exa" ]. "hub" is the entry's former name.
-          mcpRemove = [ "hub" ];
+          # Hand-added user-scope servers the hub now serves (ADR-0002).
+          # "hub" is the hub entry's former name.
+          mcpRemove = [
+            "exa"
+            "hub"
+          ];
         };
         # No hub on the work account until decided (ADR-0002).
         frontrow = {
