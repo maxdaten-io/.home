@@ -101,7 +101,7 @@ are rev-pinned and what restores them. Read those before touching a pin.
 that surprise:
 
 - `just switch` — darwin-rebuild, then *interactively offers to auto-commit*
-  by shelling out to `claude -p`
+  by shelling out to `claude -p`. Stops if the checkout is behind `main`
 - `just update` — **much more than `nix flake update`**: also `devenv update`
   plus npm (claude-code) and PyPI (notebooklm) bumps, each committed atomically
 - `just sops-list-secrets` — derives the file list from `path_regex` entries in

@@ -3,9 +3,26 @@ default:
 
 # `just switch --commit` commits without asking
 [arg("commit", long="commit", value="y")]
-switch commit="":
+switch commit="": _require-current
     NIX_CONFIG="access-tokens = github.com=$(gh auth token)" sudo --preserve-env=NIX_CONFIG darwin-rebuild switch --flake .
     @just _prompt-commit {{commit}}
+
+# Stop if main has commits this checkout lacks: switch builds only local files.
+# Offline it compares with the last fetched state.
+_require-current:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    timeout 10 git fetch --quiet origin main 2>/dev/null \
+        || echo "Warning: could not fetch origin; comparing with the last known main." >&2
+    behind=$(git rev-list --count HEAD..origin/main)
+    if [ "$behind" -gt 0 ]; then
+        {
+            echo "Not switching: this checkout lacks $behind commit(s) from main:"
+            git log --format='  %h %s' HEAD..origin/main
+            echo "Run: git pull --rebase --autostash"
+        } >&2
+        exit 1
+    fi
 
 _prompt-commit answer="":
     #!/usr/bin/env bash
