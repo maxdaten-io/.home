@@ -1,0 +1,96 @@
+# One-shot "agent run": reads its projected SA token, talks MCP to the hub, exits.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: bot-script, namespace: agw}
+data:
+  run.mjs: |
+    import fs from "node:fs";
+    const tok = fs.readFileSync("/var/run/hub/token", "utf8").trim();
+    const url = process.env.HUB;
+    let sid; let id = 0;
+    async function rpc(method, params) {
+      const h = { "content-type": "application/json", accept: "application/json, text/event-stream",
+                  authorization: `Bearer ${tok}`, "mcp-protocol-version": "2025-06-18" };
+      if (sid) h["mcp-session-id"] = sid;
+      const body = { jsonrpc: "2.0", method, ...(params ? { params } : {}), ...(method.startsWith("notifications/") ? {} : { id: ++id }) };
+      const r = await fetch(url, { method: "POST", headers: h, body: JSON.stringify(body) });
+      sid = r.headers.get("mcp-session-id") || sid;
+      const t = await r.text(); const d = t.split("\n").filter(l => l.startsWith("data:")).pop();
+      return { status: r.status, body: d ? JSON.parse(d.slice(5)) : (t ? (() => { try { return JSON.parse(t) } catch { return t } })() : null) };
+    }
+    const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: process.env.BOT, version: "0" } });
+    console.log("initialize", init.status);
+    if (init.status !== 200) process.exit(1);
+    await rpc("notifications/initialized");
+    const list = await rpc("tools/list");
+    console.log("tools", JSON.stringify((list.body?.result?.tools || []).map(t => t.name)));
+    for (const t of ["picnic_search", "picnic_get_cart"]) {
+      const r = await rpc("tools/call", { name: t, arguments: {} });
+      console.log("call", t, r.status, JSON.stringify(r.body?.result?.content?.[0]?.text ?? r.body?.error ?? r.body));
+    }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: mail-bot, namespace: agw}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: th-mail-bot, namespace: agw}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: mail-bot
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: agent
+          image: local/fake-http:spike3
+          command: [node, /bot/run.mjs]
+          env:
+            - {name: HUB, value: "http://vmcp-hub-k8s.spike.svc.cluster.local:4483/mcp"}
+            - {name: BOT, value: mail-bot}
+          volumeMounts:
+            - {name: hub-token, mountPath: /var/run/hub, readOnly: true}
+            - {name: script, mountPath: /bot}
+      volumes:
+        - name: hub-token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: hub-bots, expirationSeconds: 600, path: token}
+        - name: script
+          configMap: {name: bot-script}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: intruder, namespace: agw}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: th-intruder, namespace: agw}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: intruder
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: agent
+          image: local/fake-http:spike3
+          command: [node, /bot/run.mjs]
+          env:
+            - {name: HUB, value: "http://vmcp-hub-k8s.spike.svc.cluster.local:4483/mcp"}
+            - {name: BOT, value: intruder}
+          volumeMounts:
+            - {name: hub-token, mountPath: /var/run/hub, readOnly: true}
+            - {name: script, mountPath: /bot}
+      volumes:
+        - name: hub-token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: hub-bots, expirationSeconds: 600, path: token}
+        - name: script
+          configMap: {name: bot-script}

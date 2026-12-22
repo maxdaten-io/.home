@@ -1,0 +1,7 @@
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServerEntry
+metadata: {name: deepwiki}
+spec:
+  groupRef: {name: tools}
+  remoteUrl: https://mcp.deepwiki.com/mcp
+  transport: streamable-http

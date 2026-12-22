@@ -1,0 +1,41 @@
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPOIDCConfig
+metadata: {name: bots-issuer}
+spec:
+  type: inline
+  inline:
+    issuer: https://mock-oidc.spike.svc.cluster.local:8080/bots
+    jwksUrl: https://mock-oidc.spike.svc.cluster.local:8080/bots/jwks
+    caBundleRef: {configMapRef: {name: upstream-ca, key: ca.crt}}
+    jwksAllowPrivateIP: true
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: {name: hub-bots}
+spec:
+  groupRef: {name: tools}
+  config:
+    audit: {enabled: true}
+    aggregation:
+      conflictResolution: priority
+      conflictResolutionConfig: {priorityOrder: [mcp-picnic, context7, deepwiki]}
+  incomingAuth:
+    type: oidc
+    oidcConfigRef:
+      name: bots-issuer
+      audience: hub-bots
+      resourceUrl: http://vmcp-hub-bots.spike.svc.cluster.local:4483/mcp
+    authzConfig:
+      type: inline
+      inline:
+        policies:
+          - |
+            permit(principal, action == Action::"call_tool", resource in Backend::"mcp-picnic")
+            when { principal has claim_sub && principal.claim_sub == "spiffe://spike.local/ns/spike/sa/n8n-bot" &&
+                   resource == Tool::"picnic_get_cart" };
+  outgoingAuth: {source: discovered}
+  podTemplateSpec:
+    spec:
+      containers:
+        - name: vmcp
+          resources: {requests: {cpu: 50m, memory: 128Mi}}

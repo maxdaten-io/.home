@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADR-0002 · Central MCP hub on betrieb.systems</title>
+<link rel="stylesheet" href="adr.css">
+</head>
+<body>
+<main>
+
+<header>
+  <div class="meta">
+    <span>ADR-0002</span>
+    <span class="sep">·</span>
+    <span>2026-12-20</span>
+    <span class="sep">·</span>
+    <span>jloos</span>
+    <span class="sep">·</span>
+    <span class="status-line status-accepted">
+      <span class="status-dot" aria-hidden="true"></span>
+      Accepted
+    </span>
+  </div>
+
+  <h1 class="title">Central MCP hub on betrieb.systems: ToolHive with its own authorization server, the IdP only upstream</h1>
+
+  <p class="lede">
+    Serve all shared MCP tools from one ToolHive hub on the existing GKE tenant,
+    signed into with OAuth from every local harness, governed by server-side
+    rules per user, role and harness.
+  </p>
+
+  <hr class="rule">
+</header>
+
+<h2 data-num="I">Context</h2>
+<p>
+  MCP servers are defined per repository (<code>.mcp.json</code> via devenv) and
+  per account (<code>~/.claude.json</code> user scope, hand-edited in both Claude
+  accounts). The Picnic server exists only in <code>.home</code>, so a session in
+  <code>betrieb.systems</code> cannot use it; the Exa key sat in plaintext in both
+  <code>.claude.json</code> files. Several harnesses are in use (Claude Code,
+  Codex, Antigravity, and Orca on top of Claude Code), each with its own config
+  format, and only Claude Code sees most tools.
+</p>
+<p>Constraints:</p>
+<ul>
+  <li><strong>Tenant on a shared GKE Autopilot cluster</strong>: operators and CRDs live in <code>gitops</code>; the tenant namespace has a ResourceQuota; spot compute class; the platform Gateway is <code>gke-l7-global-external-managed</code> with a <code>*.betrieb.systems</code> wildcard certificate.</li>
+  <li><strong>MCP authorization spec 2026-07-28</strong>: CIMD is the recommended client registration, DCR is deprecated, the <code>resource</code> parameter (RFC 8707) is mandatory, RFC 9728 discovery is mandatory; servers SHOULD send the RFC 9207 <code>iss</code> parameter and clients MUST validate it when it is present or advertised.</li>
+  <li><strong>Zitadel</strong> (candidate central IdP, ADR-pending research) ignores <code>resource</code> on authorize and token, rejects it on token exchange, and has no released CIMD (verified in v4.22.1 source); Google issues opaque access tokens. Neither can face MCP clients as authorization server.</li>
+  <li><strong>Network</strong>: NetworkPolicies are additive, so backends that only the hub may reach need a namespace of their own.</li>
+  <li><strong>Bots</strong> will use the same tools (<a href="0003-event-triggered-bots-betrieb-systems.html">ADR-0003</a>), so the hub must accept a second, non-human client class.</li>
+</ul>
+<p>
+  Cost of doing nothing: per-repo copies drift, secrets stay in client configs,
+  harnesses outside Claude Code get no tools, and policy (which tools may run)
+  lives in each client's deny list instead of on the server.
+</p>
+<p>
+  Evidence: <a href="../research/central-mcp-setup.md">central-mcp-setup.md</a>,
+  <a href="../research/toolhive-gke-plan.md">toolhive-gke-plan.md</a>,
+  <a href="../research/identity-provider.md">identity-provider.md</a>, kind spikes in
+  <a href="../research/toolhive-spike/">toolhive-spike/</a>. Drafted in
+  <code>.home</code>. Platform changes (operator, CRDs, the tenant-admin
+  ClusterRole, the hub namespace, its quota and NetworkPolicies, the second Kustomization on <code>./mcp-hub</code>) are recorded as a
+  <code>gitops</code> design doc; this ADR decides the tenant side.
+  This public version leaves out infrastructure identifiers and platform security details.
+</p>
+
+<h2 data-num="II">Decision</h2>
+
+<div class="decision">
+  <div class="decision-line"><strong>Hub</strong> Run the ToolHive operator from gitops, namespace-scoped to the hub's namespace; <code>betrieb.systems</code> holds the hub's manifests (vMCPs, servers, Cedar) under <code>k8s/mcp-hub/</code>, outside its own Kustomization, and gitops deploys them into their own namespace through a second Flux Kustomization on that subpath (<code>targetNamespace</code> set by gitops, secrets in the tenant project); tools form one <code>MCPGroup</code>, exposed at <code>https://mcp.betrieb.systems/mcp</code>.</div>
+  <div class="decision-line"><strong>Login</strong> A <code>VirtualMCPServer</code> <code>hub</code> with ToolHive's embedded authorization server: CIMD on, consent page, Valkey storage; public-client DCR is always on in v0.81.0; <code>resource</code> and audience <code>https://mcp.betrieb.systems/mcp</code>.</div>
+  <div class="decision-line"><strong>Upstream</strong> Google now, Zitadel Cloud later, only as upstream login of the hub; MCP clients never talk to the IdP directly. The Google OAuth app is published to Production with only <code>openid email profile</code> (non-sensitive scopes), because Testing mode limits upstream refresh tokens to 7 days. As built: without <code>access_type=offline</code> Google returns no refresh token, and the hub ended every session after about an hour. It now sends <code>access_type=offline</code> and <code>prompt=consent</code>, so Google shows its consent page at each login.</div>
+  <div class="decision-line"><strong>State</strong> Valkey on a persistent volume, without backup: losing it means everyone logs in again (hub refresh tokens and DCR registrations are gone), which is accepted.</div>
+  <div class="decision-line"><strong>Policy</strong> Allowlist: Cedar permits per backend and tool, per role (<code>claim_groups</code>) and, for CIMD clients, per harness (<code>thv_client_id</code>); a new server exposes nothing until permitted; forbids (money-moving Picnic tools) only as a second layer; audit on.</div>
+  <div class="decision-line"><strong>Isolation</strong> The hub (vMCPs, Valkey, server Deployments) runs in that namespace, outside the tenant, so that backends accept ingress only from the vMCP pods.</div>
+  <div class="decision-line"><strong>Servers</strong> HTTP-capable servers as plain Deployments behind <code>MCPServerEntry</code>; remote servers as entries with keys from Secret Manager; stdio <code>MCPServer</code>s only when unavoidable.</div>
+  <div class="decision-line"><strong>Bots</strong> Each external bot issuer gets its own vMCP on the same group (issuers and exposure are decided in ADR-0003): default-deny with per-bot permits, its own route, one pod each. Servers that bots need for write-back (e.g. Paperless) are added like any other server.</div>
+  <div class="decision-line"><strong>Clients</strong> Nix renders one hub entry per harness and account; project-bound stdio servers (devenv) stay per project.</div>
+</div>
+
+<pre><code>Claude Code · Codex · Antigravity · Orca (reuses Claude Code config)
+   │ OAuth 2.1: CIMD (DCR fallback), PKCE, resource=https://mcp.betrieb.systems/mcp
+   ▼
+platform-gateway (global LB, existing) ─ HTTPRoute mcp.betrieb.systems
+   ▼
+vMCP "hub" (embedded AS · Valkey · Cedar · audit) ── upstream login: Google → Zitadel
+   ▼
+MCPGroup "tools": Picnic (HTTP Deployment + entry) · Exa (remote, key from Secret Manager) · Context7 · …
+   ▲
+bot vMCPs (ADR-0003): one per external issuer, own route, default-deny
+   (all in the hub's own namespace; backends accept ingress only from vMCPs)</code></pre>
+
+<h2 data-num="III">Alternatives Considered</h2>
+
+<div class="table-wrap">
+<table class="compare">
+  <thead>
+    <tr>
+      <th></th>
+      <th class="pick">ToolHive on GKE</th>
+      <th>agentgateway on GKE</th>
+      <th>GCP Agent Gateway</th>
+      <th>Cloudflare MCP portals</th>
+      <th>Local only (Nix user scope)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="row-label">MCP client login</td>
+      <td class="pick">own AS: CIMD + DCR, consent (spiked)</td>
+      <td>none; the IdP must speak MCP OAuth</td>
+      <td>none; bring your own <code>ext_proc</code></td>
+      <td>Access-managed OAuth</td>
+      <td>n/a</td>
+    </tr>
+    <tr>
+      <td class="row-label">With Zitadel or Google</td>
+      <td class="pick">as upstream, yes</td>
+      <td>blocked (<code>resource</code>, CIMD, opaque tokens)</td>
+      <td>n/a</td>
+      <td>as IdP</td>
+      <td>n/a</td>
+    </tr>
+    <tr>
+      <td class="row-label">Per-tool rules</td>
+      <td class="pick">Cedar; hides tools; per role and harness</td>
+      <td>CEL; hides tools; prefixes names</td>
+      <td>allow-list, <code>tools/list</code> unfiltered</td>
+      <td>per portal</td>
+      <td>client deny rules only</td>
+    </tr>
+    <tr>
+      <td class="row-label">Second client class (bots)</td>
+      <td class="pick">one vMCP per issuer (spiked, 1 pod each)</td>
+      <td>one route per issuer (spiked, no extra pod)</td>
+      <td>Agent Identity, Preview</td>
+      <td>no</td>
+      <td>no</td>
+    </tr>
+    <tr>
+      <td class="row-label">stdio servers</td>
+      <td class="pick">yes (2 pods); HTTP servers 1 pod</td>
+      <td>no on Kubernetes</td>
+      <td>no</td>
+      <td>via Tunnel</td>
+      <td>yes</td>
+    </tr>
+    <tr>
+      <td class="row-label">Platform fit</td>
+      <td class="pick">existing Gateway and Cloud DNS</td>
+      <td>existing Gateway, cluster-wide controller</td>
+      <td>regional LB, proxy subnet, Preview</td>
+      <td>zone must move to Cloudflare</td>
+      <td>none needed</td>
+    </tr>
+    <tr>
+      <td class="row-label">Cost / month</td>
+      <td class="pick">≈ $4.5–6.5 (spot, with bursting) + ≈ $1 per bot vMCP</td>
+      <td>≈ $4–5</td>
+      <td>≥ $18 + Preview</td>
+      <td>free (+ Picnic pods)</td>
+      <td>0</td>
+    </tr>
+    <tr>
+      <td class="row-label">Maturity</td>
+      <td class="pick">0.x, fast churn</td>
+      <td>1.x, Linux Foundation / AAIF</td>
+      <td>Preview</td>
+      <td>GA (vendor claim)</td>
+      <td>n/a</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<details>
+  <summary>Why not agentgateway?</summary>
+  <p>Leaner (no state, fewer pods, one issuer) and spiked on kind, but it has no authorization server: MCP clients would talk to the IdP directly, which Zitadel (<code>resource</code>, CIMD) and Google (opaque tokens) cannot serve. It also prefixes every tool name once more than one target is aggregated. For bots it is cheaper (a second route instead of a second pod). Revisit when Zitadel ships RFC 8707 (#12710) and CIMD (#12860), or later as an LLM gateway.</p>
+</details>
+
+<details>
+  <summary>Why not GCP Agent Gateway?</summary>
+  <p>Agent Gateway for GKE is Preview, works only with regional load balancers (the platform Gateway is global, and a <code>GCPAgentGateway</code> would govern every tenant on it), and has no client authentication of its own; its "custom IDP" is an <code>ext_proc</code> service you write and host behind Private Service Connect. Its added value is Model Armor; reconsider for that once GA.</p>
+</details>
+
+<details>
+  <summary>Why not let the IdP issue MCP tokens directly?</summary>
+  <p>One issuer would simplify revocation: the kind spike confirmed that hub refresh tokens keep working while the upstream IdP is down, so a user disabled at the IdP keeps hub access for up to 30 days unless revoked at the hub. But open DCR on the central IdP invites consent phishing for tokens every app trusts, and Zitadel does not bind tokens to the MCP server. Keeping MCP tokens at the hub limits their reach to the hub, under Cedar.</p>
+</details>
+
+<details>
+  <summary>Why not a hosted gateway (Cloudflare, Glama, Arcade)?</summary>
+  <p>Cloudflare portals are the low-upkeep runner-up, but the zone would have to move to Cloudflare and Cloudflare would see all traffic (the hub is publicly exposed either way, so the difference is who terminates it, not whether); Picnic would still run on GKE behind a Tunnel. Glama stores full payloads, Arcade's upstream header auth is unverified, and none can run Picnic with its session file.</p>
+</details>
+
+<details>
+  <summary>Why not stay local (Nix user scope only)?</summary>
+  <p>It fixes the Picnic-in-other-repos problem for Claude Code cheaply, but it gives Codex and Antigravity nothing, keeps credentials on the laptop, has no server-side policy, and cannot serve bots.</p>
+</details>
+
+<h2 data-num="IV">Consequences</h2>
+
+<div class="consequences">
+  <section class="conseq conseq-ok">
+    <h4>Positive</h4>
+    <ul>
+      <li>One tool inventory for every harness and both accounts; a new server is one manifest, picked up by open sessions (<code>tools/list_changed</code>).</li>
+      <li>Picnic and Exa credentials live in Secret Manager, not in client configs.</li>
+      <li>Server-side rules per role and harness; forbidden tools are hidden, not just refused.</li>
+      <li>CIMD clients need no registration and enable per-harness rules (verified with Claude Code's published metadata via a scripted client; real harnesses untested).</li>
+      <li>Audit names user, tool and outcome per call, plus the delegation chain; the harness appears only in auth-server events.</li>
+    </ul>
+  </section>
+  <section class="conseq conseq-warn">
+    <h4>Neutral / Tradeoff</h4>
+    <ul>
+      <li>Two issuers: hub tokens outlive an IdP-side disable unless revoked at the hub.</li>
+      <li>Tool names change for clients (<code>mcp__hub-betrieb-systems__…</code>); client-side deny rules become defence in depth.</li>
+      <li>Orca sessions cannot run OAuth; one login per account in a terminal is needed first.</li>
+      <li>Harness identity is only as strong as CIMD's loopback binding.</li>
+      <li>Losing Valkey (no backup) logs every client out; harnesses log in again, nothing else is lost.</li>
+      <li>Reversible: each client is one Nix-rendered entry and the current local setup stays as fallback; changing <code>audience</code>, <code>resourceUrl</code> or the issuer invalidates all issued tokens.</li>
+    </ul>
+  </section>
+  <section class="conseq conseq-bad">
+    <h4>Negative</h4>
+    <ul>
+      <li>ToolHive is 0.x with fast-moving APIs; pin and upgrade deliberately.</li>
+      <li>A public endpoint holds money-moving tools; a policy mistake has real cost.</li>
+      <li>Spot preemption constrains the hub; its quota is a separate gitops setting to size and maintain.</li>
+      <li>ToolHive does not yet emit RFC 9207 <code>iss</code>: clients tolerate its absence only while it is not advertised, and the spec expects to make it mandatory. Two traps: dotted CA ConfigMap names, default tool prefixing.</li>
+      <li>Hosting the hub on a shared cluster needed platform hardening first, so that a tenant deployment can only change its own namespace and its own cloud project. Recorded in the private platform repo.</li>
+      <li>DCR cannot be turned off in v0.81.0, so access rests on the Cedar allowlist, not on client registration.</li>
+      <li>Bot vMCPs add public bearer-token entry points to the same tool group, each costing a pod in the hub project's quota.</li>
+      <li>New key material to protect: the authorization server's signing and HMAC keys, the Google client secret, the Valkey password.</li>
+    </ul>
+  </section>
+</div>
+
+<h2 data-num="V">Implementation</h2>
+
+<ol>
+  <li><strong>Platform (gitops)</strong>: ToolHive CRD and operator HelmReleases (pinned, <code>rbac.scope: namespace</code>), an aggregated ClusterRole for tenant admins, and the hub namespace with its quota, NetworkPolicies, secrets binding and a second, narrowly scoped Flux Kustomization on <code>betrieb.systems</code>. Exit: operator Ready, CRDs installed, backends unreachable from other namespaces' pods. Live since 2026-12-20; details in the private platform repo.</li>
+  <li><strong>Hub (betrieb.systems <code>k8s/mcp-hub/</code>)</strong>: <code>hub</code> vMCP, Valkey on a persistent volume, Picnic in HTTP mode, Exa and Context7 entries, HTTPRoute, HealthCheckPolicy on <code>/health</code>, DNS record, Google OAuth client. Exit: one real login from Claude Code (Codex and Antigravity deferred on 2026-12-22, no longer required for acceptance); Picnic works from a GCP address; a documented procedure revokes a user or client at the hub. As built (live since 2026-12-20): volumes on <code>dynamic-rwo</code> with 4 GiB (Autopilot spot placed the pods on <code>e4</code> machines, which cannot attach the default <code>standard-rwo</code> pd-balanced disks, and hyperdisk-balanced needs at least 4 GB); Picnic has no upstream image, so a workflow builds <code>mcp-picnic</code> into the tenant's Artifact Registry; Picnic is open to every harness (no per-harness rule); the consent page has no setting (always on); Cedar evaluates Google's ID token (opaque upstream access token), so <code>email_verified</code> is required; GCPBackendPolicy timeout 3600 s; vMCP <code>outgoingAuth</code> inline instead of discovered, for less access inside the cluster, at the cost that a new backend reaches clients through a vMCP pod rollout rather than a live <code>list_changed</code> (verified on kind for open sessions in discovered mode).</li>
+  <li><strong>Clients</strong>: hub entries rendered from Nix for each harness; old local Picnic and Exa definitions removed. As built: Claude Code (private account) only, as <code>hub-betrieb-systems</code> (server names allow no dots; first registered as <code>hub</code>; first OAuth login succeeded on 2026-12-21), through new <code>claude.profiles</code> options <code>mcpServers</code> / <code>mcpRemove</code> and an activation running <code>claude mcp add-json -s user</code>, also written to <code>~/.claude/.claude.json</code> because resumed sessions run with <code>CLAUDE_CONFIG_DIR=~/.claude</code>; Codex and Antigravity have no Nix-managed config, so their entries are added by hand; other accounts are left out for now; old entries are removed later via <code>mcpRemove</code>.</li>
+  <li><strong>Identity</strong>: Zitadel Cloud as upstream, roles flattened into <code>groups</code> by an Action; Paperless and Mealie on OIDC. Exit: role-based tool sets for family members.</li>
+</ol>
+
+<p>Key configuration (verified on kind, ToolHive v0.81.0; Valkey only on kind):</p>
+<pre><code>authServerConfig:
+  issuer: https://mcp.betrieb.systems
+  cimd: {enabled: true}
+  storage: {type: redis, redis: {addr: mcp-auth-redis:6379,
+            aclUserConfig: {passwordSecretRef: {name: mcp-auth-redis, key: password}}}}
+  signingKeySecretRefs: [{name: vmcp-as-keys, key: signing.pem}]
+  hmacSecretRefs: [{name: vmcp-as-keys, key: hmac}]
+incomingAuth:
+  type: oidc
+  oidcConfigRef: {name: hub-issuer, audience: https://mcp.betrieb.systems/mcp,
+                  resourceUrl: https://mcp.betrieb.systems/mcp}
+config:
+  audit: {enabled: true}
+  aggregation: {conflictResolution: priority}
+
+# example per-harness rule: Picnic only through Claude Code (CIMD), delegated bots exempt
+forbid(principal, action == Action::"call_tool", resource in Backend::"mcp-picnic")
+when { !(principal has claim_act) &amp;&amp;
+       !(principal has thv_client_id &amp;&amp;
+         principal.thv_client_id == "https://claude.ai/oauth/claude-code-client-metadata") };</code></pre>
+
+<p>Checks on GKE (accepted 2026-12-22; the unverified-app warning and the load-balancer timeout under a long stream were still open):</p>
+<ul>
+  <li>Answered 2026-12-21 for Claude Code: real login against the public hub works. Deferred 2026-12-22, not required for acceptance: first logins from Codex and Antigravity.</li>
+  <li>Answered 2026-12-21: Picnic login works from the cluster, after one SMS second factor.</li>
+  <li>Answered 2026-12-22: Autopilot bursting is active (requests of 50–100m CPU are kept, limits are higher), so the low estimate holds: ≈ €5.1 per month before tax (hub pods and disks 4.0, operator 0.7, seven secrets 0.4), from the unit rates in the billing export of 20–21 December. Pods on the n4 node (hub vMCP and operator) have shown no CPU or memory charge in the export since 2026-12-20 23:00 UTC, which would make it ≈ €3.4; the cause is unknown, so the full rate is assumed.</li>
+  <li>Answered 2026-12-22, live on one Claude Code login: ToolHive v0.81.0 has no revocation endpoint, so a login is ended in Valkey, by an operator with cluster access. Removing the refresh token only stops renewal; removing the login's stored upstream session cuts access on the next request, because the hub loads that session on every call. No HMAC key rotation needed. Logins of the same client on different devices look identical, so the documented procedure ends all logins.</li>
+  <li>Open: a hub login shows no unverified-app warning from Google (only non-sensitive scopes requested).</li>
+  <li>Deferred 2026-12-22 with their logins: CIMD support and auth method of Codex and Antigravity at the hub (per-harness rules only work for CIMD clients).</li>
+  <li>Answered 2026-12-22: Valkey works with ToolHive's Lua scripts on GKE (refresh token rotation left its rotated-token records in the live store).</li>
+  <li>Open: load-balancer timeout for streamed MCP responses (<code>GCPBackendPolicy</code>).</li>
+</ul>
+
+<footer class="colophon">
+  Format · <a href="../../.claude/skills/adr/SKILL.md">ADR skill</a> · Style · <a href="adr.css">adr.css</a><br>
+  Related · <a href="0003-event-triggered-bots-betrieb-systems.html">ADR-0003 event-triggered bots</a> ·
+  Sources · <a href="https://modelcontextprotocol.io/specification/latest/basic/authorization">MCP authorization 2026-07-28</a> ·
+  <a href="https://github.com/stacklok/toolhive">ToolHive</a> ·
+  <a href="https://agentgateway.dev">agentgateway</a> ·
+  <a href="https://docs.cloud.google.com/kubernetes-engine/ai-ml/agent-gateway">GKE Agent Gateway</a> ·
+  <a href="https://github.com/zitadel/zitadel/issues/12710">Zitadel RFC 8707 issue</a> ·
+  research notes in <a href="../research/">docs/research/</a>.
+</footer>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,137 @@
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPGroup
+metadata: {name: tools}
+spec: {description: "spike hub"}
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: {name: mcp-picnic}
+spec:
+  groupRef: {name: tools}
+  image: local/fake-picnic:spike
+  transport: stdio
+  proxyMode: streamable-http
+  env:
+    - {name: PICNIC_SESSION_FILE, value: /data/session.json}
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+  podTemplateSpec:
+    spec:
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: picnic-state}}
+        - {name: tmp, emptyDir: {}}
+      containers:
+        - name: mcp
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServerEntry
+metadata: {name: context7}
+spec:
+  groupRef: {name: tools}
+  remoteUrl: https://mcp.context7.com/mcp
+  transport: streamable-http
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPOIDCConfig
+metadata: {name: hub-issuer}
+spec:
+  type: inline
+  inline: {issuer: "https://localhost:4443", jwksUrl: "http://localhost:4483/.well-known/jwks.json", insecureAllowHTTP: true}
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: {name: hub}
+spec:
+  groupRef: {name: tools}
+  serviceType: ClusterIP
+  config:
+    audit:
+      enabled: true
+    aggregation:
+      conflictResolution: priority
+      conflictResolutionConfig:
+        priorityOrder: [mcp-picnic, context7]
+  authServerConfig:
+    issuer: "https://localhost:4443"
+    inboundGrants:
+      tokenExchange:
+        delegateClients:
+          - clientId: dispatcher-bot
+            clientSecretRef: {name: dispatcher-delegate, key: client-secret}
+            scopes: [openid]
+            audiences: ["https://localhost:4443/mcp"]
+    signingKeySecretRefs: [{name: vmcp-as-keys, key: signing.pem}]
+    hmacSecretRefs: [{name: vmcp-as-keys, key: hmac}]
+    storage:
+      type: redis
+      redis:
+        addr: mcp-auth-redis:6379
+        aclUserConfig:
+          passwordSecretRef: {name: mcp-auth-redis, key: password}
+    cimd: {enabled: true}
+    primaryUpstreamProvider: mock
+    upstreamProviders:
+      - name: mock
+        type: oidc
+        oidcConfig:
+          issuerUrl: https://mock-oidc.spike.svc.cluster.local:8080/default
+          caBundleRef: {configMapRef: {name: upstream-ca, key: ca.crt}}
+          allowPrivateIPs: true
+          clientId: vmcp-hub
+          clientSecretRef: {name: google-oauth, key: client-secret}
+          redirectUri: https://localhost:4443/oauth/callback
+          scopes: [openid, email, profile]
+  incomingAuth:
+    type: oidc
+    oidcConfigRef:
+      name: hub-issuer
+      audience: "https://localhost:4443/mcp"
+      resourceUrl: "https://localhost:4443/mcp"
+    authzConfig:
+      type: inline
+      inline:
+        policies:
+          - |
+            permit(principal, action, resource)
+            when { principal has claim_groups && principal.claim_groups.contains("owner") };
+          - |
+            permit(principal, action == Action::"call_tool", resource in Backend::"mcp-picnic")
+            when { principal has claim_groups && principal.claim_groups.contains("family") &&
+                   [Tool::"picnic_get_cart", Tool::"picnic_search"].contains(resource) };
+          - |
+            permit(principal, action == Action::"list_tools", resource)
+            when { principal has claim_groups && principal.claim_groups.contains("family") };
+          - |
+            permit(principal, action == Action::"call_tool", resource == Tool::"picnic_search")
+            when { context has claim_act && context.claim_act.sub == "dispatcher-bot" };
+          - |
+            permit(principal, action == Action::"call_tool", resource == Tool::"picnic_get_cart")
+            when { principal has claim_act && principal.claim_act.sub == "dispatcher-bot" };
+          - |
+            permit(principal, action == Action::"call_tool", resource == Tool::"picnic_session_info")
+            when { principal has claim_client_id && principal.claim_client_id == "dispatcher-bot" };
+          - |
+            forbid(principal, action == Action::"call_tool", resource in Backend::"mcp-picnic")
+            when { !(principal has claim_act) &&
+                   !(principal has thv_client_id &&
+                     principal.thv_client_id == "https://claude.ai/oauth/claude-code-client-metadata") };
+          - |
+            forbid(principal, action == Action::"call_tool", resource in Backend::"mcp-picnic")
+            when { [Tool::"picnic_clear_cart", Tool::"picnic_add_recipe_to_cart",
+                    Tool::"picnic_remove_recipe_from_cart", Tool::"picnic_set_delivery_slot",
+                    Tool::"picnic_cancel_delivery", Tool::"picnic_rate_delivery",
+                    Tool::"picnic_send_delivery_invoice_email", Tool::"picnic_get_payment_profile",
+                    Tool::"picnic_get_wallet_transactions",
+                    Tool::"picnic_get_wallet_transaction_details"].contains(resource) };
+  outgoingAuth: {source: discovered}
+  podTemplateSpec:
+    spec:
+      containers:
+        - name: vmcp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}

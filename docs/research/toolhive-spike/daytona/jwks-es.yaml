@@ -1,0 +1,70 @@
+# Static JWKS over HTTPS, no OIDC discovery document (like api.daytona.com)
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: jwks-es-server}
+data:
+  server.mjs: |
+    import https from "node:https"; import fs from "node:fs";
+    const opt = {cert: fs.readFileSync("/s/tls.crt"), key: fs.readFileSync("/s/tls.key")};
+    https.createServer(opt, (req, res) => {
+      console.log(req.method, req.url);
+      if (req.url === "/.well-known/jwks.json") { res.writeHead(200, {"content-type": "application/json"}); res.end(fs.readFileSync("/s/jwks.json")); }
+      else { res.writeHead(404).end(); }
+    }).listen(8443);
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: jwks-es}
+spec:
+  selector: {matchLabels: {app: jwks-es}}
+  template:
+    metadata: {labels: {app: jwks-es}}
+    spec:
+      containers:
+        - name: s
+          image: local/fake-http:spike3
+          command: [node, /app2/server.mjs]
+          volumeMounts: [{name: s, mountPath: /s}, {name: code, mountPath: /app2}]
+          resources: {requests: {cpu: 10m, memory: 32Mi}}
+      volumes:
+        - {name: s, secret: {secretName: jwks-es}}
+        - {name: code, configMap: {name: jwks-es-server}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: jwks-es}
+spec:
+  selector: {app: jwks-es}
+  ports: [{name: https, port: 8443}]
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPOIDCConfig
+metadata: {name: es-issuer}
+spec:
+  type: inline
+  inline:
+    issuer: https://issuer.daytona-like.test
+    jwksUrl: https://jwks-es.spike.svc.cluster.local:8443/.well-known/jwks.json
+    caBundleRef: {configMapRef: {name: upstream-ca, key: ca.crt}}
+    jwksAllowPrivateIP: true
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: {name: hub-es}
+spec:
+  groupRef: {name: tools}
+  config:
+    audit: {enabled: true}
+    aggregation: {conflictResolution: priority, conflictResolutionConfig: {priorityOrder: [mcp-picnic, context7]}}
+  incomingAuth:
+    type: oidc
+    oidcConfigRef: {name: es-issuer, audience: "https://hub.example/bot", resourceUrl: "http://vmcp-hub-es.spike.svc.cluster.local:4483/mcp"}
+    authzConfig:
+      type: inline
+      inline:
+        policies:
+          - |
+            permit(principal, action == Action::"call_tool", resource == Tool::"picnic_search")
+            when { principal has claim_sub && principal.claim_sub == "sandbox:bot-42" };
+  outgoingAuth: {source: discovered}
+  podTemplateSpec: {spec: {containers: [{name: vmcp, resources: {requests: {cpu: 50m, memory: 128Mi}}}]}}

@@ -1,0 +1,10 @@
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: other-apikey, namespace: agw}
+spec:
+  targetRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: hub, sectionName: other}]
+  backend:
+    auth:
+      credentials:
+        - location: {header: {name: x-api-key}}
+          secretRef: {name: exa, key: api-key}

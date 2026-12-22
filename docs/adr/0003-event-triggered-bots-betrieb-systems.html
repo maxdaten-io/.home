@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADR-0003 · Event-triggered bots on betrieb.systems</title>
+<link rel="stylesheet" href="adr.css">
+</head>
+<body>
+<main>
+
+<header>
+  <div class="meta">
+    <span>ADR-0003</span>
+    <span class="sep">·</span>
+    <span>2026-12-20</span>
+    <span class="sep">·</span>
+    <span>jloos</span>
+    <span class="sep">·</span>
+    <span class="status-line status-proposed">
+      <span class="status-dot" aria-hidden="true"></span>
+      Proposed (draft, to be reshaped)
+    </span>
+  </div>
+
+  <h1 class="title">Event-triggered bots on betrieb.systems: hosted bot runs on Agent Runtime, triggered by n8n, tools from the MCP hub</h1>
+
+  <p class="lede">
+    Start agent runs from events instead of polling or always-on agents: n8n
+    turns each event into one run of a bot, which uses the MCP hub with its own
+    identity; runs are hosted on Google Agent Runtime, with Daytona microVM
+    sandboxes for model-chosen code.
+  </p>
+
+  <hr class="rule">
+</header>
+
+<h2 data-num="I">Context</h2>
+<p>
+  With the MCP hub of <a href="0002-mcp-hub-betrieb-systems.html">ADR-0002</a>,
+  tools are available centrally. The next goal is bots that react to events
+  (a GitHub label, an email arriving through n8n, a new Paperless document, a
+  schedule), run an agent loop for a few minutes, write their result back and
+  stop, like a cloud function. No polling and no agent process that idles
+  between events.
+</p>
+<p>Constraints:</p>
+<ul>
+  <li><strong>GKE Autopilot tenant</strong>: spot capacity, pod-based billing, a small pod quota; cold start 60–90 s without spare capacity, acceptable for agent runs but not for webhook receivers with ~10 s timeouts (gitops ADR-0020, which also deferred Knative).</li>
+  <li><strong>Existing edges</strong>: GitHub webhooks terminate on a Cloud Run relay (gitops ADR-0023); n8n already runs in the tenant with Gmail triggers.</li>
+  <li><strong>Not available on Autopilot</strong>: microVM sandboxes, Agent Substrate and therefore kagent 1.x; gVisor is on by default.</li>
+  <li><strong>EU data residency is a must</strong>: this excludes Claude Managed Agents and OpenAI's Agents API (US only).</li>
+  <li><strong>Identity</strong>: the MCP client-credentials extension expects <code>private_key_jwt</code> clients, which Kubernetes ServiceAccount tokens are not; GKE Agent Identity adds nothing a third-party validator can use (SPIFFE ID per workload, bound tokens).</li>
+</ul>
+<p>
+  Evidence: <a href="../research/agent-platform.md">agent-platform.md</a> and
+  the kind spikes in <a href="../research/toolhive-spike/bots/">toolhive-spike/bots/</a>
+  and <a href="../research/toolhive-spike/delegation/">toolhive-spike/delegation/</a>.
+</p>
+
+<h2 data-num="II">Decision</h2>
+
+<div class="decision">
+  <div class="decision-line"><strong>Trigger</strong> n8n as the trigger plane: Webhook / Gmail / Paperless / Schedule nodes → HTTP Request to Agent Runtime <code>:query</code>, authenticated with n8n's Workload Identity; no dispatcher, no key files.</div>
+  <div class="decision-line"><strong>Runtime</strong> Bots are ADK agents on Google Agent Runtime (EU region, Claude via Vertex); model-chosen code and long coding jobs run in Daytona v2 microVM sandboxes in <code>eu-central-fra-1</code>.</div>
+  <div class="decision-line"><strong>State</strong> Sessions per conversation in Vertex Sessions, memory per bot in Memory Bank.</div>
+  <div class="decision-line"><strong>Tools</strong> The hub trusts the agent-identity pool (agents) and Daytona's issuer (sandboxes), each through its own bot vMCP; Cedar on the SPIFFE <code>sub</code> or the sandbox <code>sub</code>. Write-back (PR comments, Slack, Paperless) goes through hub tools, so bots hold no target-system credentials.</div>
+  <div class="decision-line"><strong>LLM</strong> ADK agents with Claude on Vertex (<code>CLOUD_ML_REGION=eu</code>); Claude Code headless only inside Daytona sandboxes for coding jobs; no API keys.</div>
+  <div class="decision-line"><strong>Delegation</strong> Deferred to its own ADR: runs that act for a person (RFC 8693 token exchange at the hub, <code>act</code> claim, verified on kind for the human hub) need a user subject token without a live session, which is unsolved.</div>
+</div>
+
+<pre><code>GitHub · Gmail · Paperless · schedules
+                                │
+               n8n (trigger plane): HTTP Request → Agent Runtime :query (OAuth)
+                                │ one run per event
+Agent Runtime (EU) ─────────────▼───────────────────────────────────────────────
+  ADK agent, Claude on Vertex (eu) · Vertex Sessions (per conversation) · Memory Bank (per bot)
+     │ Agent Identity ID token (aud: bot endpoint) ─► bot vMCP (agent-identity pool) ─┐
+     └─► Daytona sandbox, eu-central-fra-1, microVM: model-chosen code, Claude Code jobs │
+            └─ Daytona identity token ─► bot vMCP (Daytona issuer) ───────────────────┤
+                                                                     MCPGroup "tools" ◄┘
+  write-back through hub tools (PR comment, Linear, Slack, Paperless)</code></pre>
+
+<h2 data-num="III">Alternatives Considered</h2>
+
+<h3>Triggers</h3>
+
+<div class="table-wrap">
+<table class="compare">
+  <thead>
+    <tr>
+      <th></th>
+      <th class="pick">n8n as trigger plane</th>
+      <th>Pub/Sub → Cloud Run dispatcher (rejected)</th>
+      <th>KEDA ScaledJob</th>
+      <th>Argo Events</th>
+      <th>Cloud Scheduler / Workflows</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="row-label">Event sources</td>
+      <td class="pick">webhooks, Gmail (polling), Paperless webhooks, GitHub, schedules</td>
+      <td>anything publishing to Pub/Sub</td>
+      <td>Pub/Sub, cron</td>
+      <td>webhook, GitHub, Pub/Sub, cron</td>
+      <td>cron; GCP events via Eventarc</td>
+    </tr>
+    <tr>
+      <td class="row-label">Own code</td>
+      <td class="pick">workflows only</td>
+      <td>dispatcher service</td>
+      <td>none</td>
+      <td>none</td>
+      <td>workflow YAML</td>
+    </tr>
+    <tr>
+      <td class="row-label">New in-cluster components</td>
+      <td class="pick">none (n8n exists)</td>
+      <td>none</td>
+      <td>operator (~3 pods)</td>
+      <td>controller, 3-replica bus, pod per source</td>
+      <td>none</td>
+    </tr>
+    <tr>
+      <td class="row-label">Event to run</td>
+      <td class="pick">seconds</td>
+      <td>seconds</td>
+      <td>2–4 min (polling, metric lag; estimate)</td>
+      <td>seconds</td>
+      <td>seconds</td>
+    </tr>
+    <tr>
+      <td class="row-label">Runtimes it can start</td>
+      <td class="pick">Kubernetes Job, <code>jobs.run</code>, <code>:query</code></td>
+      <td>Kubernetes Job</td>
+      <td>Kubernetes Job</td>
+      <td>Kubernetes Job, Argo Workflow</td>
+      <td><code>jobs.run</code>, <code>:query</code>; Jobs via <code>gke.create_job</code> (DNS endpoint)</td>
+    </tr>
+    <tr>
+      <td class="row-label">Auth without stored secret</td>
+      <td class="pick">ServiceAccount token (verified on kind) / Workload Identity via metadata server (untested)</td>
+      <td>service account</td>
+      <td>Workload Identity</td>
+      <td>ServiceAccount</td>
+      <td>service account</td>
+    </tr>
+    <tr>
+      <td class="row-label">Status</td>
+      <td class="pick">exists; webhooks need authentication</td>
+      <td>rejected 2026-12-20</td>
+      <td>Pub/Sub scaler deprecated</td>
+      <td>mature, heavy</td>
+      <td>GA</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Runtimes</h3>
+
+<div class="table-wrap">
+<table class="compare">
+  <thead>
+    <tr>
+      <th></th>
+      <th class="pick">Agent Runtime + Daytona</th>
+      <th>Cloud Run jobs, gen2</th>
+      <th>Kubernetes Job per run</th>
+      <th>Claude Managed Agents (rejected)</th>
+      <th>AWS AgentCore</th>
+      <th>Cloudflare Agents</th>
+      <th>n8n AI Agent node</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="row-label">Scale to zero</td>
+      <td class="pick">with <code>min_instances: 0</code> (default 1); sandboxes ephemeral or paused</td>
+      <td>yes</td>
+      <td>yes</td>
+      <td>idle sessions free</td>
+      <td>yes, microVM per session</td>
+      <td>yes, Durable Objects sleep</td>
+      <td>no (n8n always on)</td>
+    </tr>
+    <tr>
+      <td class="row-label">Isolation</td>
+      <td class="pick">agent runtime undocumented; Daytona v2 Firecracker microVM for code</td>
+      <td>microVM (gen2)</td>
+      <td>gVisor</td>
+      <td>container per session, technology unstated</td>
+      <td>Firecracker microVM</td>
+      <td>VM per sandbox</td>
+      <td>shares the n8n pod</td>
+    </tr>
+    <tr>
+      <td class="row-label">Sessions and memory</td>
+      <td class="pick">Vertex Sessions, Memory Bank</td>
+      <td>build it (or Vertex Sessions / Memory Bank as stores)</td>
+      <td>build it</td>
+      <td>durable sessions, file memory stores</td>
+      <td>AgentCore Memory</td>
+      <td>build it (SQLite per Durable Object)</td>
+      <td>n8n memory nodes</td>
+    </tr>
+    <tr>
+      <td class="row-label">Identity to the hub</td>
+      <td class="pick">Agent Identity JWT; Daytona ES256 identity token (JWKS-only issuer accepted on kind)</td>
+      <td>Google ID token or Agent Identity</td>
+      <td>projected ServiceAccount token (verified on kind)</td>
+      <td>vault OAuth credential, WAG (beta)</td>
+      <td>Gateway OAuth or JWT-SVID (preview)</td>
+      <td>OAuth with DCR, or own JWT</td>
+      <td>n8n's own</td>
+    </tr>
+    <tr>
+      <td class="row-label">EU residency</td>
+      <td class="pick">yes (Daytona: Frankfurt only, account data likely US)</td>
+      <td>yes</td>
+      <td>yes</td>
+      <td><strong>no</strong> (US only)</td>
+      <td>yes</td>
+      <td>yes</td>
+      <td>yes</td>
+    </tr>
+    <tr>
+      <td class="row-label">Fit</td>
+      <td class="pick">existing cloud, managed state</td>
+      <td>hosted, state to build</td>
+      <td>self-built, quota and spot</td>
+      <td>closest to Orca bots, Claude only, beta</td>
+      <td>second cloud</td>
+      <td>build-your-own harness</td>
+      <td>always-on</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<details>
+  <summary>Why not Pub/Sub → Cloud Run dispatcher? (rejected 2026-12-20)</summary>
+  <p>Rejected 2026-12-20: it keeps the platform self-built (own dispatcher code, Job templates, idempotency) and runs agents as plain pods with gVisor as the only isolation. The goal is a more hosted runtime, or a microVM / Agent Substrate-like runtime with stronger isolation and managed lifecycle. The design: edges (Cloud Run relay, n8n, Cloud Scheduler) publish to a Pub/Sub topic with a dead-letter topic; a small Cloud Run service on a push subscription maps each event to a bot template and creates one Job named after the event id (duplicates fail with AlreadyExists), with RBAC to create Jobs in the bot namespace only. Known drawbacks from the review: the dead-letter topic only catches dispatcher delivery failures, not failed runs; dedupe lasts only until the Job's TTL deletes it; the existing relay handles only GitHub App installations; the dispatcher's Job-creation RBAC exposes every Secret and ServiceAccount in its target namespace; it is own code to maintain.</p>
+</details>
+
+<details>
+  <summary>Why Agent Runtime + Daytona</summary>
+  <p><strong>Agent Runtime</strong> is the managed option on the existing cloud: EU regions, ADK agents with Claude on Vertex, Vertex Sessions and Memory Bank for state per conversation and bot, Agent Registry auto-registration, and Agent Identity for a per-agent workload identity. Its own isolation is undocumented, so model-chosen code does not run in the agent but in <strong>Daytona</strong>: v2 sandboxes are Firecracker microVMs, pinned to <code>eu-central-fra-1</code>, with egress policies and proxy-injected secrets.</p>
+  <p><strong>Identity:</strong> agents present an Agent Identity ID token (issuer = the agents workload-identity pool at <code>sts.googleapis.com</code>, JWKS at <code>{iss}/openid/jwks</code>, <code>sub</code> = the engine's SPIFFE ID; bound by default, so the hub ignores the binding or the agent opts out; untested). Sandboxes present Daytona's ES256 identity token; a JWKS-only ES256 issuer was accepted by a bot vMCP on kind, Daytona's real <code>iss</code>/<code>sub</code> are still to be read.</p>
+  <p><strong>Cloud Run jobs, gen2</strong> would give hosted microVM runs too, but sessions and memory are to be built (Vertex Sessions and Memory Bank are usable as stores) and there is no registry integration. <strong>A Kubernetes Job per run</strong> was verified on kind end to end with n8n as trigger (one Job per event, dedupe by name, projected ServiceAccount token at the bot vMCP), but brings gVisor-only isolation, the tenant pod quota, a 60–90 s cold start and spot preemption. <strong>Claude Managed Agents</strong> come closest to Orca's bot model but are US-only; AWS AgentCore would be a second cloud.</p>
+</details>
+
+
+<details>
+  <summary>Why not kagent or heddles/agent-orca?</summary>
+  <p>kagent 1.x runs agents on Agent Substrate, documented for Standard clusters only, and brings PostgreSQL. heddles/agent-orca has the right model (one-off runs, webhook triggers) but is three months old with one main maintainer.</p>
+</details>
+
+<details>
+  <summary>Why ADK agents?</summary>
+  <p>ADK runs Claude on Vertex natively, integrates Vertex Sessions and Memory Bank, and keeps bots model-neutral (Gemini or others through the same agent code). Google's automatic model routing (<code>routingConfig.autoMode</code>) chooses among Gemini models only; content-based routing across vendors needs a self-hosted router (LiteLLM complexity router) later. Claude Code headless is kept for coding jobs inside Daytona sandboxes, where its MCP client and <code>headersHelper</code> work as on a workstation; the Claude Agent SDK template on Agent Runtime is experimental.</p>
+</details>
+
+<details>
+  <summary>Why not an LLM gateway now?</summary>
+  <p>agentgateway can front Vertex and limit tokens per <code>jwt.sub</code>, but in Kubernetes mode real budgets need an external rate-limit service, and Claude Code sending a per-pod JWT to the gateway is untested. Direct Vertex with per-bot IAM is enough for the first bots.</p>
+</details>
+
+<h2 data-num="IV">Consequences</h2>
+
+<div class="consequences">
+  <section class="conseq conseq-ok">
+    <h4>Positive</h4>
+    <ul>
+      <li>Nothing runs between events; per-run compute is cents.</li>
+      <li>Bots need no stored secrets: Agent Identity / Daytona token to the hub, Agent Identity to Vertex.</li>
+      <li>Managed state: sessions per conversation and memory per bot, as in Orca's bot model.</li>
+      <li>Same tools and policy plane as humans; per-bot tool sets and audit by the agent's SPIFFE <code>sub</code> or the sandbox <code>sub</code>.</li>
+      <li>Model-chosen code runs in microVMs, outside the agent.</li>
+    </ul>
+  </section>
+  <section class="conseq conseq-warn">
+    <h4>Neutral / Tradeoff</h4>
+    <ul>
+      <li>The hub's bot endpoints must be reachable from Google and Daytona: public with JWT validation, or Private Service Connect.</li>
+      <li>Agent Runtime defaults to <code>min_instances: 1</code>; set 0, idle is unbilled only during Preview.</li>
+      <li>The Agent Identity binding is not checked: bearer tokens are replayable if stolen. Mitigations: short token lifetimes, audience per endpoint, and preferring Private Service Connect over a public route.</li>
+      <li>The Claude Agent SDK on Agent Runtime is experimental; agents use ADK's Claude support.</li>
+      <li>Delegated runs need a user subject token; without a live session that means a stored refresh token or a trusted external issuer (open).</li>
+      <li>Model-neutral through ADK; automatic model choice across vendors needs a router later.</li>
+    </ul>
+  </section>
+  <section class="conseq conseq-bad">
+    <h4>Negative</h4>
+    <ul>
+      <li>Whatever starts runs holds the permission to do so (n8n with the query role) and, for delegation, a client secret: compromising it starts runs.</li>
+      <li>Own configuration to maintain: n8n trigger workflows, agent definitions, idempotency per event.</li>
+      <li>Daytona's issuer and JWKS are shared by all Daytona customers; only a tenant-specific claim in Cedar separates our sandboxes from others'.</li>
+      <li>Daytona is closed source since June 2026, with one EU location at twice the price and account data likely in the US.</li>
+      <li>Prompt injection: event content (email bodies, document text, issue text) becomes the prompt of an agent holding tools; pass it as data, never interpolated into a command line, and keep money-moving tools forbidden for bots.</li>
+      <li>n8n becomes a privileged component: its webhooks must be authenticated (header or JWT auth, GitHub HMAC).</li>
+      <li>Several Agent Runtime parts (resource controls, Agent Gateway, Workflows connector) and Agent Identity are pre-GA.</li>
+    </ul>
+  </section>
+</div>
+
+<h2 data-num="V">Implementation</h2>
+
+<ol>
+  <li><strong>Bot access to the hub</strong>: one bot vMCP trusting the agent-identity pool, one trusting Daytona's issuer, on the hub's group; reachable through a public route or Private Service Connect. Exit: a test agent and a test sandbox each see exactly their permitted tools; tokens with a different audience get 401.</li>
+  <li><strong>First bot, one trigger</strong> (e.g. a new Paperless document via n8n): n8n workflow with authenticated webhook calling <code>:query</code>, ADK agent on Agent Runtime with Vertex Sessions and Memory Bank, Vertex IAM for the agent. Exit: event → run → tool → write-back; no duplicate run on redelivery (idempotency in n8n or the bot's actions).</li>
+  <li><strong>Hardening</strong>: <code>min_instances: 0</code>, alerting on failed runs, agent definitions in Git, Daytona network policy (<code>block_all</code> plus the hub), Agent Runtime quota (180 queries/min per region) in mind.</li>
+  <li><strong>Delegated runs</strong> (deferred to its own ADR): the triggering component as delegate client (HTTPS issuer, secret ≥ 32 characters, under <code>inboundGrants.tokenExchange</code>); Cedar rules on <code>act</code>. Exit: a run acting for a person, visible in the audit <code>delegation.chain</code>.</li>
+  <li><strong>Optional</strong>: ADK agent with a LiteLLM router for model-neutral bots; agentgateway as LLM gateway with per-bot token limits; Daytona snapshots and volumes for long coding jobs.</li>
+</ol>
+
+<p>Key configuration: sketch, untested end to end (verified on kind: a bot vMCP accepting an ES256 token from a JWKS-only issuer, Cedar on <code>claim_sub</code>):</p>
+<pre><code># bot vMCP for agents: trust the agents workload-identity pool
+kind: MCPOIDCConfig
+spec:
+  inline:
+    issuer: https://sts.googleapis.com/v1/projects/N/locations/global/workloadIdentityPools/agents.global.proj-N.system.id.goog
+    jwksUrl: &lt;issuer&gt;/openid/jwks
+#   vMCP incomingAuth.oidcConfigRef.audience: &lt;agents bot endpoint URL&gt;   (one value per endpoint)
+# bot vMCP for sandboxes: trust Daytona's issuer
+kind: MCPOIDCConfig
+spec:
+  inline:
+    issuer: &lt;Daytona iss, to be read from a token&gt;
+    jwksUrl: https://api.daytona.com/.well-known/jwks.json
+#   vMCP incomingAuth.oidcConfigRef.audience: &lt;sandbox bot endpoint URL&gt;  (distinct from the agents endpoint)
+# Cedar
+permit(principal, action == Action::"call_tool", resource == Tool::"picnic_search")
+when { principal has claim_sub &amp;&amp; principal.claim_sub == "spiffe://…/reasoningEngines/&lt;id&gt;" };
+
+# ADK agent on Agent Runtime: MCP tools with an Agent Identity ID token
+def hub_headers(ctx):
+    token = google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(),
+                                                  "&lt;bot endpoint audience&gt;")
+    return {"Authorization": f"Bearer {token}"}
+tools = McpToolset(connection_params=StreamableHTTPConnectionParams(
+                       url="https://&lt;bot endpoint&gt;/mcp", sse_read_timeout=900),
+                   header_provider=hub_headers)
+# deploy with identity_type=AGENT_IDENTITY, min_instances=0, region in the EU</code></pre>
+
+<p>Open checks before acceptance:</p>
+<ul>
+  <li>Agent Identity ID token accepted at the bot gateway.</li>
+  <li>Daytona's real <code>iss</code>/<code>sub</code> format.</li>
+  <li>Daytona token: <code>sub</code> (or another claim) identifies our organisation and cannot be set by the customer; Cedar requires it. Without that, Daytona tokens are accepted only via Private Service Connect or after a token exchange at the hub.</li>
+  <li>Public hub endpoint or Private Service Connect for the bot gateways.</li>
+  <li>Claude models on Vertex <code>eu</code>; Model Garden enablement.</li>
+  <li>How the triggering component obtains a user subject token for delegated runs without a live session.</li>
+  <li>n8n metadata-server token accepted for Agent Runtime <code>:query</code>.</li>
+  <li>Webhook authentication for bot triggers.</li>
+</ul>
+
+<footer class="colophon">
+  Format · <a href="../../.claude/skills/adr/SKILL.md">ADR skill</a> · Style · <a href="adr.css">adr.css</a><br>
+  Related · <a href="0002-mcp-hub-betrieb-systems.html">ADR-0002 MCP hub</a> ·
+  Sources · <a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods">GKE sandbox pods</a> ·
+  <a href="https://docs.cloud.google.com/kubernetes-engine/ai-ml/about-agent-substrate">Agent Substrate</a> ·
+  <a href="https://keda.sh/docs/latest/scalers/gcp-pub-sub/">KEDA Pub/Sub scaler</a> ·
+  <a href="https://code.claude.com/docs/en/google-vertex-ai">Claude Code on Vertex</a> ·
+  <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP</a> ·
+  <a href="https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials">MCP client-credentials extension</a> ·
+  research notes in <a href="../research/">docs/research/</a>.
+</footer>
+
+</main>
+</body>
+</html>
