@@ -151,7 +151,7 @@ If 3 or 5 fail, fall back to the Cloudflare variant in
 
 Run on a local kind cluster (k8s 1.37) in the private colima VM, operator
 namespace-scoped exactly as in step 1. Manifests, the stand-in Picnic server
-and the scripted OAuth client are in [`toolhive-spike/`](toolhive-spike/).
+and the scripted OAuth client are in [`toolhive-spike/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike).
 Stand-ins: a mock OIDC upstream (`navikt/mock-oauth2-server` 8.1.0, TLS with a
 spike CA) instead of Google, and a fake Picnic MCP server with the same tool
 names instead of the real one (see finding 1). The client is a stdlib Python
@@ -204,7 +204,7 @@ per client against a public test hostname.
 
 #### Spike round 2 (2026-12-20): open points resolved on kind
 
-Files: [`toolhive-spike/`](toolhive-spike/) (`t1.py`, `t4.py`, `t5.py`,
+Files: [`toolhive-spike/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike) (`t1.py`, `t4.py`, `t5.py`,
 `hub-bots.yaml`, `fake-http.*`).
 
 | # | Question | Result |

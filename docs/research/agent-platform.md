@@ -9,7 +9,7 @@ Cloud Functions) instead of polling or always-on agents?
 Inputs: a Perplexity answer (fact-checked below), three research passes on
 primary sources, the platform's own ADRs (`gitops/docs/design/0020` Knative,
 `0023` webhook relay on Cloud Run), and a kind spike of the bot path (files in
-[`toolhive-spike/bots/`](toolhive-spike/bots/)).
+[`toolhive-spike/bots/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/bots)).
 
 **Short answer:** the hub integrates well. Bots are just a second client
 class next to humans: they present a projected Kubernetes ServiceAccount
@@ -98,7 +98,7 @@ dispatcher.
 
 ## How the hub serves bots
 
-Verified on kind (2026-12-20), files in [`toolhive-spike/bots/`](toolhive-spike/bots/):
+Verified on kind (2026-12-20), files in [`toolhive-spike/bots/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/bots):
 a one-shot Job with its own ServiceAccount mounts a projected token
 (`audience: hub-bots`, `expirationSeconds: 600`) and speaks MCP to the hub.
 
@@ -413,7 +413,7 @@ files, Claude via Vertex needs Google credentials in the sandbox); (c) hybrid:
 (a) orchestrates and hands long coding jobs to (b).
 
 **Kind test (2026-12-20): a Daytona-style issuer at the hub works.** Files
-in [`toolhive-spike/daytona/`](toolhive-spike/daytona/). An ES256 key with a
+in [`toolhive-spike/daytona/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/daytona). An ES256 key with a
 JWKS served over HTTPS **without any discovery document**, configured as
 `MCPOIDCConfig` with an explicit `jwksUrl` and a third vMCP (`hub-es`) on the
 same group. The hub fetched only `/.well-known/jwks.json` (no discovery
@@ -496,7 +496,7 @@ IdP; re-check when Zitadel merges CIMD (#12860), implements RFC 8707
 
 ### Kind tests (2026-12-20): `iss` and delegation at ToolHive
 
-Files: [`toolhive-spike/delegation/`](toolhive-spike/delegation/).
+Files: [`toolhive-spike/delegation/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/delegation).
 
 - **RFC 9207:** ToolHive v0.81.0's authorization server neither advertises
   `authorization_response_iss_parameter_supported` nor sends `iss` (callback
@@ -584,7 +584,7 @@ Options that need no own service, for both runtimes:
 
 ### Kind test: n8n as trigger for runtime A
 
-Files: [`toolhive-spike/n8n-trigger/`](toolhive-spike/n8n-trigger/). n8n
+Files: [`toolhive-spike/n8n-trigger/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/n8n-trigger). n8n
 with its own ServiceAccount and a Role allowing
 only `create`/`get` on `batch/jobs`; workflow Webhook → Read/Write Files
 (ServiceAccount token) → Extract From File → HTTP Request `POST https://kubernetes.default.svc/apis/batch/v1/namespaces/<ns>/jobs`, Job name

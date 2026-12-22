@@ -491,7 +491,7 @@ every app trusts; see [identity-provider.md](identity-provider.md).
 
 agentgateway facts from its source at **v1.8.1** (2026-12-01; paths in
 `agentgateway/agentgateway`), ToolHive from v0.81.0 and the
-[kind spike](toolhive-spike/). Scope: phase 1 (Picnic, Exa, Context7) in the
+[kind spike](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike). Scope: phase 1 (Picnic, Exa, Context7) in the
 betrieb.systems tenant namespace.
 
 | | ToolHive | agentgateway |
@@ -544,7 +544,7 @@ works on GKE, and mcp-picnic runs in HTTP mode. If it passes, agentgateway is
 the leaner long-term architecture.
 
 Kind spike of agentgateway v1.8.1 (2026-12-20; files in
-[`toolhive-spike/agentgateway/`](toolhive-spike/agentgateway/), mock OIDC
+[`toolhive-spike/agentgateway/`](https://github.com/maxdaten-io/.home/tree/0694b26fbaab64d992e2c3b33585866f001f9c4e/docs/research/toolhive-spike/agentgateway), mock OIDC
 issuers for humans and bots, two HTTP stand-in MCP servers):
 
 | # | Question | Result |
