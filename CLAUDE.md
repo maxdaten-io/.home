@@ -12,24 +12,17 @@ Single-maintainer repo: no pull requests for your own changes, no branches.
 (`.github/workflows/update-flake.yml` opens automated dependency PRs; that bot
 is not a pattern to imitate.)
 
-**No worktrees or branches in agent mode.** Background sessions (`/bg`,
-`claude --bg`, agent view) otherwise move themselves into a
-`.claude/worktrees/<name>` worktree on a `worktree-*` branch before their first
-edit. Turned off here with `worktree.bgIsolation = "none"`, which sits in
-`.claude/settings.local.json` because devenv's `claude.code` module owns
-`.claude/settings.json` (a nix-store symlink) and exposes no passthrough for
-arbitrary settings keys. `.claude/` is gitignored, so a fresh clone needs it
-re-added:
+Work in the checkout you are given. Use a worktree only when I ask for one.
+Background sessions stay in the checkout because `.claude/settings.local.json`
+sets the key below; `.claude/` is gitignored, so a fresh clone needs it re-added:
 
 ```json
 { "worktree": { "bgIsolation": "none" } }
 ```
 
-Work in the checkout you are given and commit to `main`. Reach for
-`EnterWorktree` only when I ask for a worktree.
-
-`main` must stay releasable. CI (`Check Flake` = `nix flake check --all-systems`, `Check Formatting`) must stay green. The Pi is the fragile part: it evaluates on our nixpkgs but takes
-its kernel prebuilt from nvmd/nixos-raspberrypi's own pin, so a nixpkgs bump
+`main` must stay releasable. CI must stay green: `Check Flake`
+(`nix flake check --all-systems`) and `Check Formatting`. The Pi is the
+fragile part: it evaluates on our nixpkgs but takes its kernel prebuilt from nvmd/nixos-raspberrypi's own pin, so a nixpkgs bump
 can fail Pi eval on a kernel attribute that pin predates — see the
 `boot.kernelPackages` comment in `modules/hosts/pi/raspberry-pi.nix`.
 
@@ -86,8 +79,8 @@ from the outer flake-parts module — there is no `specialArgs`**.
 - `modules/hosts/pi/` — `nixosConfigurations.pi` and `.pi-minimal`, plus
   sd-image and flash apps
 
-Several inputs carry `TEMPORARY PIN` comments in `flake.nix` recording why they
-are rev-pinned and what restores them. Read those before touching a pin.
+Before changing an input's pin in `flake.nix`, read the comment above it: it
+records why the input is pinned and, for a `TEMPORARY PIN`, what restores it.
 
 ## Commands
 

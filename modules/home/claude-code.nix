@@ -120,8 +120,8 @@
           suffix arg, `date -d`; not BSD `sed -i '''` / `date -v`).
         - **`! <cmd>` snippets run in your bash**, not my shell — write them in bash syntax.
         - **My interactive shell is fish.** Only commands I type in my own terminal (docs,
-          READMEs, copy-paste instructions) need fish syntax — no `<<<`, `$()` subshells, or
-          `export FOO=bar`; use `set`, `string`, `psub`.
+          READMEs, copy-paste instructions) must be valid fish: no `<<<`, heredocs, or
+          `[[ ]]`.
 
         ## Working Style
 

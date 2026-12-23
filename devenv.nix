@@ -71,8 +71,8 @@
     files = "^modules/home/cmux/(sidebars|_tests)/";
     pass_filenames = false;
   };
-  # ~20 s, so pre-push and only when Nix inputs change. CI can't cover this:
-  # `Check Flake` is red on the pi config and never builds darwin.
+  # ~20 s, so pre-push and only when Nix inputs change. Catches a broken darwin
+  # config before it reaches main; `Check Flake` in CI only reports it after.
   git-hooks.hooks.darwin-eval = {
     enable = true;
     name = "darwin config evaluates";
