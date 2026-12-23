@@ -123,16 +123,6 @@
           READMEs, copy-paste instructions) must be valid fish: no `<<<`, heredocs, or
           `[[ ]]`.
 
-        ## Working Style
-
-        - Be brutally direct. Disagree when warranted. No sugar-coating, flattery, or
-          feelings-management — I'm here for candor, not therapy.
-        - Smallest change that solves the problem. Touch only what the request implies, match
-          surrounding style, skip speculative abstractions.
-        - Turn a vague ask into a check that can fail, then make it pass — "fix the bug" means
-          a reproducing test first.
-        - `main` is always releasable. Never commit broken code to it.
-
         ## Tools and CLIs
 
         - Missing tool? `nix shell nixpkgs#<pkg> -c <cmd>`.
