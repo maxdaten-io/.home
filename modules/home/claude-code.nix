@@ -144,6 +144,15 @@
         - Subagents default to Opus (`CLAUDE_CODE_SUBAGENT_MODEL=opus` in settings.json).
           Never pass `model: "fable"` to the Agent tool unless I explicitly ask for Fable.
 
+        ## Directory Structure
+
+        Git checkouts live under `~/Developer`:
+
+        - `maxdaten-io/` — repos of the `maxdaten-io` GitHub organization
+        - `MaxDaten/` — repos of my personal `MaxDaten` GitHub account
+        - `frontrow/` — Front Row Group work repos (work account, see below)
+        - `3rd-party/` — unrelated and external projects
+
         ## Claude Accounts
 
         Two Claude Code accounts are isolated via `CLAUDE_CONFIG_DIR`, selected by
@@ -207,6 +216,8 @@
         # checkouts that ran 8 reviews in 10 min, all empty, two on one diff.
         # Commit/push reviews stay on.
         env.ENABLE_STOP_REVIEW = "0";
+        # Default model for subagents; claudeMd above tells Claude about it.
+        env.CLAUDE_CODE_SUBAGENT_MODEL = "opus";
         # Injects "explanatory" insight boxes on SessionStart, fighting
         # "brutally direct" in CLAUDE.md.
         enabledPlugins."explanatory-output-style@claude-plugins-official" = false;
