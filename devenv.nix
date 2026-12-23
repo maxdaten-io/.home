@@ -5,13 +5,6 @@
   ...
 }:
 
-let
-  guard-commit = pkgs.writeShellApplication {
-    name = "guard-commit";
-    runtimeInputs = [ pkgs.jq ];
-    text = builtins.readFile ./scripts/guard-commit.sh;
-  };
-in
 {
   imports = [ ./nix/modules/devenv/treefmt.nix ];
 
@@ -67,12 +60,6 @@ in
         (_: {
           deny = [ "" ];
         });
-
-    hooks.guard-commit = {
-      hookType = "PreToolUse";
-      matcher = "^Bash$";
-      command = "${guard-commit}/bin/guard-commit";
-    };
   };
 
   # Pre-commit, not the Claude PostToolUse hook: most sidebar edits go through
@@ -82,13 +69,6 @@ in
     name = "cmux sidebar tests";
     entry = "bash modules/home/cmux/_tests/run.sh";
     files = "^modules/home/cmux/(sidebars|_tests)/";
-    pass_filenames = false;
-  };
-  git-hooks.hooks.guard-commit = {
-    enable = true;
-    name = "guard-commit tests";
-    entry = "bash scripts/guard-commit-test.sh";
-    files = "^scripts/guard-commit";
     pass_filenames = false;
   };
   # ~20 s, so pre-push and only when Nix inputs change. CI can't cover this:
