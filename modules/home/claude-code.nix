@@ -251,9 +251,6 @@
               ];
             }
           ];
-          # Empty, not dropped: a removed key would leave the old cmux PR hook
-          # in settings.json (see ./claude-code-settings.nix).
-          Notification = [ ];
         };
         statusLine = {
           type = "command";

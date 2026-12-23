@@ -62,15 +62,6 @@
         });
   };
 
-  # Pre-commit, not the Claude PostToolUse hook: most sidebar edits go through
-  # sed/python in Bash, which that hook never sees.
-  git-hooks.hooks.cmux-sidebar = {
-    enable = true;
-    name = "cmux sidebar tests";
-    entry = "bash modules/home/cmux/_tests/run.sh";
-    files = "^modules/home/cmux/(sidebars|_tests)/";
-    pass_filenames = false;
-  };
   # ~20 s, so pre-push and only when Nix inputs change. Catches a broken darwin
   # config before it reaches main; `Check Flake` in CI only reports it after.
   git-hooks.hooks.darwin-eval = {

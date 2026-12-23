@@ -16,7 +16,7 @@ local function block_dir(ctx)
   return (url:gsub("^file://[^/]*", ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
--- Claude session picker: `cs --rex` (../cmux/cs.sh) in a floating layer over
+-- Claude session picker: `cs --rex` (../cs/cs.sh) in a floating layer over
 -- the active window, started in the focused pane's directory so it opens on
 -- that repo's sessions (ctrl-a widens to all). Enter opens the pick in a new
 -- tab; the layer closes itself when cs exits. Runs through the login shell so

@@ -19,7 +19,7 @@ let
     claude-code
     playwright-cli
     apfel
-    cmux
+    cs
     rex
     indie-consultant
   ];
