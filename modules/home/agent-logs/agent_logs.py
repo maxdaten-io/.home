@@ -99,17 +99,12 @@ def scan(tool, relation):
     return result
 
 
-def scan_logs(tool, items):
-    """items: (tool, key, path, stamp). Returns {digest: (state, links)}."""
-    found = scan(tool, READ.format("[" + ",".join(q(i[2]) for i in items) + "]"))
-    result = {}
-    for _, key, path, _ in items:
-        facts = found.get(str(path), {"place": [], "link": []})
-        # <project>/<session>.jsonl and <project>/<session>/subagents/*.jsonl
+def key_links(tool, key):
+    """Thread ids known without reading the log, so an unreadable log still blocks its session."""
+    if tool == "claude":  # <project>/<session>.jsonl, <project>/<session>/subagents/*.jsonl
         parts = Path(key).parts
-        links = [parts[1].removesuffix(".jsonl")] if tool == "claude" and len(parts) > 1 else facts["link"]
-        result[digest_of(tool, key)] = (facts["place"], links)
-    return result
+        return [parts[1].removesuffix(".jsonl")] if len(parts) > 1 else []
+    return re.findall(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", key)
 
 
 def in_chunks(items, work, failed):
@@ -143,39 +138,32 @@ def allowed(manifest):
     return {d for d in manifest if root(d) not in blocked}
 
 
-def copy_logs(bronze, items):
-    tool = items[0][0]
-    copies = []
-    for _, key, path, _ in items:
-        target = bronze / tool / f"{digest_of(tool, key)}.parquet"
-        copies.append((key, path, target, target.with_suffix(".tmp")))
+def copy_logs(tool, copies):
+    """copies: (digest, key, path, target, tmp). Writes only the .tmp files."""
     duckdb(
         "\n".join(
             f"""COPY (SELECT {q(tool)} AS tool, {q(key)} AS source, {q(path)} AS path,
                        row_number() OVER () AS line_no, now() AS imported_at,
                        json::VARCHAR AS raw
                 FROM {READ.format(q(path))}) TO {q(tmp)} (FORMAT parquet, COMPRESSION zstd);"""
-            for key, path, _, tmp in copies
+            for _, key, path, _, tmp in copies
         )
     )
-    files = [f for c in copies for f in c[2:] if f.exists()]
-    rows = duckdb(
-        f"SELECT file_name, num_rows FROM parquet_file_metadata([{','.join(map(q, files))}]);",
-        rows=True,
+
+
+def scan_stored(tool, files):
+    """Like scan(), over bronze files: {source: facts}, with every source present."""
+    files = "[" + ",".join(map(q, files)) + "]"
+    names = duckdb(f"SELECT DISTINCT source FROM read_parquet({files});", rows=True)
+    found = scan(
+        tool,
+        f"(SELECT source AS filename, raw::JSON AS json FROM read_parquet({files}) ORDER BY source, line_no)",
     )
-    sizes = {r["file_name"]: int(r["num_rows"]) for r in rows}
-    changed = 0
-    for _, _, target, tmp in copies:
-        if sizes[str(tmp)] < sizes.get(str(target), 0):
-            tmp.unlink()  # logs only grow; if one shrank, our copy is the better one
-        else:
-            os.replace(tmp, target)
-            changed += 1
-    return changed
+    return {n["source"]: found.get(n["source"], {"place": [], "link": []}) for n in names}
 
 
 def import_bronze(tenant, home, state, save):
-    """Classify first, then store: nothing reaches bronze before its whole session passes."""
+    """Judge whole sessions, copy to .tmp, judge the copies again, then move them in."""
     bronze, manifest = home / "bronze", state["logs"]
     for tool in ("claude", "codex"):
         (bronze / tool).mkdir(parents=True, exist_ok=True)
@@ -184,30 +172,28 @@ def import_bronze(tenant, home, state, save):
     # "2" is the version of the classification itself; raise it to recheck everything.
     rules = hashlib.sha256(json.dumps(["2", tenant["include"], tenant["exclude"]]).encode()).hexdigest()[:12]
     same_rules = state.get("rules") == rules
+    # After a rule change, entries that cannot be judged again keep blocking.
+    verdicts = {
+        d: {"state": e["state"] if same_rules or e["state"] == "excluded" else "unclear", "links": e.get("links", [])}
+        for d, e in manifest.items()
+    }
+    sticky = {d for d, e in manifest.items() if e["state"] == "excluded"} if same_rules else set()
 
-    def record(digest, places, links):
-        verdict = classify(tenant, places)
-        old = verdicts.get(digest)
-        if old and old["state"] == "excluded":
-            verdict = "excluded"  # stays excluded even if the log is later truncated
-        verdicts[digest] = {"state": verdict, "links": links or (old or {}).get("links", [])}
+    def record(tool, key, facts):
+        digest = digest_of(tool, key)
+        verdict = "excluded" if digest in sticky else classify(tenant, facts["place"])
+        if verdict == "excluded":
+            sticky.add(digest)  # also when the log is later truncated
+        old = verdicts.get(digest, {"links": []})
+        links = sorted({*old["links"], *key_links(tool, key), *facts["link"]})
+        verdicts[digest] = {"state": verdict, "links": links}
 
-    verdicts = {d: {"state": e["state"], "links": e["links"]} for d, e in manifest.items()} if same_rules else {}
     if not same_rules:
         # Judge stored copies by their own lines: their log may be gone or truncated.
         for tool in ("claude", "codex"):
             stored = sorted((bronze / tool).glob("*.parquet"))
-            if not stored:
-                continue
-            files = "[" + ",".join(map(q, stored)) + "]"
-            relation = f"(SELECT source AS filename, raw::JSON AS json FROM read_parquet({files}) ORDER BY source, line_no)"
-            names = duckdb(f"SELECT DISTINCT source FROM read_parquet({files});", rows=True)
-            found = scan(tool, relation)
-            for name in (r["source"] for r in names):
-                facts = found.get(name, {"place": [], "link": []})
-                parts = Path(name).parts
-                links = [parts[1].removesuffix(".jsonl")] if tool == "claude" and len(parts) > 1 else facts["link"]
-                record(digest_of(tool, name), facts["place"], links)
+            for key, facts in (scan_stored(tool, stored) if stored else {}).items():
+                record(tool, key, facts)
 
     pending, failed = [], []
     for tool, key, path in discover(tenant):
@@ -215,53 +201,85 @@ def import_bronze(tenant, home, state, save):
             stat = path.stat()
         except FileNotFoundError:
             continue
-        stamp = [stat.st_size, stat.st_mtime_ns]
-        entry = manifest.get(digest_of(tool, key), {})
+        digest, stamp = digest_of(tool, key), [stat.st_size, stat.st_mtime_ns]
+        entry = manifest.get(digest, {})
+        if entry.get("state") == "excluded" and stamp[0] < (entry.get("stamp") or [0])[0]:
+            sticky.add(digest)  # what got it excluded may be the part that is missing
         if not same_rules or entry.get("stamp") != stamp:
             pending.append((tool, key, path, stamp))
 
     scanned = set()
 
     def scan_batch(batch):
-        for digest, (places, links) in scan_logs(batch[0][0], batch).items():
-            record(digest, places, links)
-            scanned.add(digest)
+        tool = batch[0][0]
+        found = scan(tool, READ.format("[" + ",".join(q(i[2]) for i in batch) + "]"))
+        for _, key, path, _ in batch:
+            record(tool, key, found.get(str(path), {"place": [], "link": []}))
+            scanned.add(digest_of(tool, key))
 
     for tool in ("claude", "codex"):
         in_chunks([p for p in pending if p[0] == tool], scan_batch, failed)
+    for tool, key, _, _ in pending:
+        digest = digest_of(tool, key)
+        if digest not in scanned:  # unreadable: hold the whole session back
+            links = sorted({*verdicts.get(digest, {"links": []})["links"], *key_links(tool, key)})
+            verdicts[digest] = {"state": "excluded" if digest in sticky else "unclear", "links": links}
 
     keep = allowed(verdicts)
-    doomed = [f for f in bronze.glob("*/*.parquet") if f.stem not in keep]
-    wanted = []
-    for item in pending:
-        digest = digest_of(item[0], item[1])
-        stored = (bronze / item[0] / f"{digest}.parquet").exists()
-        unchanged = stored and manifest.get(digest, {}).get("stamp") == item[3]
+    stamps, wanted = {}, []
+    for tool, key, path, stamp in pending:
+        digest = digest_of(tool, key)
+        target = bronze / tool / f"{digest}.parquet"
+        stamps[digest] = stamp
+        unchanged = target.exists() and manifest.get(digest, {}).get("stamp") == stamp
         if digest in scanned and digest in keep and not unchanged:
-            wanted.append(item)
-    if doomed or wanted:
-        state["dirty"] = True  # durable before bronze changes, so a crash cannot hide it
-        save()
-    for file in doomed:
-        file.unlink()
-    changed, copied = len(doomed), set()
+            wanted.append((tool, key, path, target, target.with_suffix(".tmp")))
+    ready = []
 
     def copy_batch(batch):
-        nonlocal changed
-        changed += copy_logs(bronze, batch)
-        copied.update(digest_of(i[0], i[1]) for i in batch)
+        tool = batch[0][0]
+        copies = [(digest_of(tool, key), key, path, target, tmp) for _, key, path, target, tmp in batch]
+        copy_logs(tool, copies)
+        # The log may have grown since it was judged; judge the bytes we hold.
+        for key, facts in scan_stored(tool, [c[4] for c in copies]).items():
+            record(tool, key, facts)
+        ready.extend(copies)
 
     for tool in ("claude", "codex"):
         in_chunks([w for w in wanted if w[0] == tool], copy_batch, failed)
 
-    stamps = {digest_of(i[0], i[1]): i[3] for i in pending}
+    keep = allowed(verdicts)
+    doomed = [f for f in bronze.glob("*/*.parquet") if f.stem not in keep]
+    if doomed or ready:
+        state["dirty"] = True  # durable before bronze changes, so a crash cannot hide it
+        save()
+    for file in doomed:
+        file.unlink()
+    files = [f for c in ready for f in c[3:] if f.exists()]
+    rows = files and duckdb(
+        f"SELECT file_name, num_rows FROM parquet_file_metadata([{','.join(map(q, files))}]);",
+        rows=True,
+    )
+    sizes = {r["file_name"]: int(r["num_rows"]) for r in rows}
+    changed, copied = len(doomed), set()
+    for digest, _, _, target, tmp in ready:
+        if digest not in keep:
+            tmp.unlink()
+            continue
+        copied.add(digest)
+        if sizes[str(tmp)] < sizes.get(str(target), 0):
+            tmp.unlink()  # logs only grow; if one shrank, our copy is the better one
+        else:
+            os.replace(tmp, target)
+            changed += 1
+
     logs = {}
     for digest, verdict in verdicts.items():
         stamp = manifest.get(digest, {}).get("stamp")
         if digest in copied or (digest in scanned and verdict["state"] != "included"):
             stamp = stamps[digest]
-        elif digest not in keep or digest in {digest_of(w[0], w[1]) for w in wanted}:
-            stamp = None  # held back by a relative, or the copy failed: look again next time
+        elif digest in stamps and not (digest in keep and stamp == stamps[digest]):
+            stamp = None  # unreadable, held back by a relative, or the copy failed: retry
         logs[digest] = {"stamp": stamp, **verdict}
     state["logs"], state["rules"] = logs, rules
     return changed, failed

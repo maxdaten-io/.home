@@ -13,6 +13,7 @@ SELECT source, any_value(s(j, '$.payload.cwd')) AS cwd,
     any_value(s(j, '$.payload.cli_version')) AS version,
     bool_or(coalesce(s(j, '$.payload.thread_source'), 'user') <> 'user'
         OR s(j, '$.payload.parent_thread_id') IS NOT NULL) AS is_subagent,
+    any_value(s(j, '$.payload.parent_thread_id')) AS parent_id,
     -- Records before this ordinal are history copied from the parent thread.
     max(coalesce(s(j, '$.payload.subagent_history_start_ordinal')::BIGINT, 0)) AS own_from
 FROM codex_lines WHERE type = 'session_meta' GROUP BY source;
@@ -36,7 +37,7 @@ WHERE ptype = 'turn_aborted' OR (ptype = 'item_completed' AND item IN ('UserMess
 
 CREATE TEMP TABLE codex_tool_calls AS
 WITH results AS (
-    SELECT source, s(j, '$.payload.call_id') AS call_id, any_value(line_no) AS result_line,
+    SELECT source, s(j, '$.payload.call_id') AS call_id, any_value(line_no) AS result_line, max(ts) AS result_ts,
         any_value(content_text(j->'$.payload.output')) AS result
     FROM codex_lines WHERE ptype IN ('function_call_output', 'custom_tool_call_output') GROUP BY ALL
 ), calls AS (
@@ -44,12 +45,33 @@ WITH results AS (
         min(ts) AS ts, any_value(s(j, '$.payload.name')) AS name,
         any_value(coalesce(s(j, '$.payload.arguments'), s(j, '$.payload.input'))) AS input
     FROM codex_lines WHERE ptype IN ('function_call', 'custom_tool_call') GROUP BY ALL
+), nested AS (
+    -- `exec` runs a script; the commands inside it log their exit codes on their own.
+    SELECT c.source, c.call_id, max(s(l.j, '$.payload.item.exit_code')::INT) AS exit_code
+    FROM calls c JOIN results r USING (source, call_id)
+    JOIN codex_lines l ON l.source = c.source AND l.line_no BETWEEN c.line_no AND r.result_line
+        AND l.ptype = 'item_completed' AND s(l.j, '$.payload.item.type') = 'CommandExecution'
+    WHERE c.name = 'exec' GROUP BY ALL
+), parsed AS (
+    SELECT c.*, r.result_line, r.result, r.call_id IS NOT NULL AS has_result,
+        coalesce(try_cast(regexp_extract(left(r.result, 400), 'Wall time:? ([0-9.]+) seconds', 1) AS DOUBLE),
+            epoch(r.result_ts - c.ts)) AS duration_s,
+        -- Three formats so far: "exited with code 1", "Exit code: 1", {"metadata":{"exit_code":1}}.
+        coalesce(n.exit_code,
+            try_cast(regexp_extract(left(r.result, 400), '(?i)exit(?:ed with)? code:? (\d+)', 1) AS INT),
+            try_cast(regexp_extract(r.result, '"exit_code":\s*(\d+)', 1) AS INT)) AS exit_code,
+        regexp_matches(left(r.result, 300), '(?i)(rejected|declined|denied) by (the )?user') AS refused
+    FROM calls c LEFT JOIN results r USING (source, call_id) LEFT JOIN nested n USING (source, call_id)
 )
--- Codex records no error flag; the exit code in the output is the only signal.
-SELECT c.*, r.result_line,
-    CASE WHEN regexp_matches(r.result, '(?i)exit(ed with)? code:? \d+')
-        THEN NOT regexp_matches(r.result, '(?i)exit(ed with)? code:? 0\b') END AS is_error,
-    CASE WHEN regexp_matches(left(r.result, 300), '(?i)(rejected|declined|denied) by (the )?user')
-        THEN 'reject' END AS decision,
-    CASE WHEN decision IS NOT NULL THEN 'user' END AS decision_source, r.result
-FROM calls c LEFT JOIN results r USING (source, call_id);
+SELECT * EXCLUDE (has_result, refused),
+    CASE WHEN NOT has_result THEN 'unknown' WHEN refused THEN 'denied'
+        WHEN exit_code <> 0 OR regexp_matches(left(result, 300),
+            '(?i)^\s*(script (failed|error)|\w+ failed:|error\b|failed to |apply_patch verification failed|unsupported call)') THEN 'failed'
+        WHEN exit_code = 0 THEN 'ok'
+        WHEN regexp_matches(left(result, 300), 'Process running with|Script running') THEN 'running'
+        WHEN result IS NULL OR result = '' THEN 'unknown'
+        ELSE 'ok' END AS outcome,
+    CASE WHEN outcome IN ('ok', 'running') THEN false WHEN outcome IN ('failed', 'denied') THEN true END AS is_error,
+    CASE WHEN refused THEN 'reject' END AS decision,
+    CASE WHEN refused THEN 'user' END AS decision_source
+FROM parsed;

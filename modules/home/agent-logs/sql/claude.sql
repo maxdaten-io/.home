@@ -55,7 +55,7 @@ FROM (SELECT *, content_text(j->'$.attachment.prompt') AS text FROM claude_lines
 
 CREATE TEMP TABLE claude_tool_calls AS
 WITH results AS (
-    SELECT source, s(b, '$.tool_use_id') AS call_id, any_value(line_no) AS result_line,
+    SELECT source, s(b, '$.tool_use_id') AS call_id, any_value(line_no) AS result_line, max(ts) AS result_ts,
         bool_or(coalesce(s(b, '$.is_error'), 'false') = 'true') AS is_error,
         any_value(decision) AS decision, any_value(decision_source) AS decision_source,
         any_value(content_text(b->'$.content')) AS result
@@ -65,5 +65,10 @@ WITH results AS (
         any_value(s(b, '$.name')) AS name, any_value((b->'$.input')::VARCHAR) AS input
     FROM claude_blocks WHERE type = 'assistant' AND s(b, '$.type') = 'tool_use' GROUP BY ALL
 )
-SELECT c.*, r.result_line, r.is_error, r.decision, r.decision_source, r.result
+SELECT c.*, r.result_line, epoch(r.result_ts - c.ts) AS duration_s,
+    CASE WHEN r.is_error THEN try_cast(regexp_extract(r.result, '^Exit code (\d+)', 1) AS INT)
+        WHEN c.name = 'Bash' AND r.call_id IS NOT NULL THEN 0 END AS exit_code,
+    CASE WHEN r.call_id IS NULL THEN 'unknown' WHEN r.decision = 'reject' THEN 'denied'
+        WHEN r.is_error THEN 'failed' ELSE 'ok' END AS outcome,
+    r.is_error, r.decision, r.decision_source, r.result
 FROM calls c LEFT JOIN results r USING (source, call_id);

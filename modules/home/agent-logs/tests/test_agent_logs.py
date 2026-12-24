@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,10 +63,10 @@ class AgentLogs(unittest.TestCase):
         path.write_text("".join(json.dumps(r) + "\n" for r in records))
         return path
 
-    def run_cli(self, *args, code=0):
+    def run_cli(self, *args, code=0, duckdb=DUCKDB):
         done = subprocess.run(
             [sys.executable, str(ROOT / "agent_logs.py"), "--config", str(self.config), *args],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, check=False, env=dict(os.environ, AGENT_LOGS_DUCKDB=duckdb),
         )  # fmt: skip
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -108,6 +109,78 @@ class AgentLogs(unittest.TestCase):
         )
         self.assertIn("[masked]", found[1]["user_said"])
         self.assertNotIn("abcdefgh", found[1]["user_said"])
+
+    def calls(self, *steps):
+        """One Claude session; steps are (tool, input, output, is_error)."""
+        p, records = "/home/me/repo", []
+        for n, (name, given, output, bad) in enumerate(steps):
+            use = {"type": "tool_use", "id": f"c{n}", "name": name, "input": given}
+            result = {"type": "tool_result", "tool_use_id": f"c{n}", "is_error": bad, "content": output}
+            records += [agent(p, 2 * n, f"m{n}", use), claude(p, 2 * n + 1, "user", {"content": [result]})]
+        self.write("claude/repo/s.jsonl", *records)
+        self.run_cli("refresh", "--tenant", "private")
+
+    def test_failures_are_classified_by_the_error_line(self):
+        bash = lambda c: {"command": c}  # noqa: E731
+        self.calls(
+            ("Bash", bash("cd /x && FOO=1 magick a.png"), "Exit code 127\nbash: line 1: magick: command not found", True),
+            ("Bash", bash("rg needle"), "Exit code 1", True),
+            ("Bash", bash("cargo test"), "Exit code 101\nerror: test failed", True),
+            ("Bash", bash("foo --bad"), "Exit code 2\nlet x = \"not found\"\nerror: unexpected argument '--bad'", True),
+            ("Bash", bash("git pull | tail -3"), "error: cannot pull with rebase", False),
+            ("Read", {"file_path": "/a"}, "File does not exist.", True),
+        )  # fmt: skip
+        self.assertEqual(
+            [tuple(r.values()) for r in self.rows(
+                "SELECT error_type, cause, expected FROM tool_failures ORDER BY cause, error_type")],
+            [("not found", "Read", False), ("check failed", "cargo", True), ("wrong usage", "foo", False),
+             ("hidden", "git", False), ("missing command", "magick", False), ("no match", "rg", True)],
+        )  # fmt: skip
+
+    def test_workaround_links_a_failure_to_what_worked(self):
+        self.calls(
+            ("Bash", {"command": "cd /repo && nix develop -c gradlew gate"}, "Exit code 1\nerror: not tracked", True),
+            ("Bash", {"command": "cd /repo && git status"}, "clean", False),
+            ("Bash", {"command": "cd /repo && nix develop . -c gradlew gate"}, "Exit code 1\nerror: still", True),
+            ("Bash", {"command": "cd /repo && nix develop path:. -c gradlew gate"}, "ok", False),
+            ("Bash", {"command": "frobnicate thing"}, "Exit code 1\nerror: nope", True),
+        )
+        rows = self.rows("SELECT failed_with, outcome, failed_attempts::INT AS n, working_call FROM workarounds ORDER BY line_no")
+        self.assertEqual(
+            [(r["failed_with"], r["outcome"], r["n"]) for r in rows],
+            [("nix", "changed the call", 2), ("frobnicate", "dropped", 1)],
+        )
+        self.assertIn("path:.", rows[0]["working_call"])
+
+    def test_expensive_calls_count_full_size_and_repeats(self):
+        big = "x" * 40000
+        self.calls(("Read", {"file_path": "/a"}, big, False), ("Read", {"file_path": "/a"}, big, False),
+                   ("Read", {"file_path": "/a"}, "changed", False))  # fmt: skip
+        self.assertEqual(
+            self.rows("SELECT calls::INT AS c, total_ktokens AS t, repeats::INT AS r, repeat_ktokens AS k FROM expensive_calls"),
+            [{"c": 3, "t": 20, "r": 1, "k": 10}],
+        )
+
+    def test_codex_exit_codes_in_every_format(self):
+        def call(n, name, given, output, *between):
+            return [codex(n, "response_item", type="custom_tool_call", call_id=f"c{n}", name=name, input=given), *between,
+                    codex(n, "response_item", type="custom_tool_call_output", call_id=f"c{n}", output=output)]  # fmt: skip
+
+        nested = codex(4, "event_msg", type="item_completed", turn_id="t",
+                       item={"type": "CommandExecution", "id": "x", "exit_code": 3})  # fmt: skip
+        self.write(
+            "codex/rollout-x-00000000-0000-0000-0000-00000000000c.jsonl",
+            codex(0, "session_meta", cwd="/home/me/r"),
+            *call(1, "exec_command", '{"cmd":"ls"}', "Chunk ID: a\nWall time: 2.5 seconds\nProcess exited with code 0\nOutput:\n"),
+            *call(2, "apply_patch", "x", '{"output":"no","metadata":{"exit_code":1}}'),
+            *call(3, "exec_command", '{"cmd":"sleep 9"}', "Wall time: 1 seconds\nProcess running with session ID 7\nOutput:\n"),
+            *call(4, "exec", "run({cmd: 'make'})", "Script completed\nWall time 1 seconds\nOutput:\nboom", nested),
+        )
+        self.run_cli("refresh", "--tenant", "private")
+        self.assertEqual(
+            [tuple(r.values()) for r in self.rows("SELECT outcome, exit_code, program, duration_s FROM tool_calls ORDER BY line_no")],
+            [("ok", 0, "ls", 2.5), ("failed", 1, None, 0.0), ("running", None, "sleep", 1.0), ("failed", 3, "make", 1.0)],
+        )
 
     def test_forked_history_counts_once(self):
         p = "/home/me/repo"
@@ -208,6 +281,36 @@ class AgentLogs(unittest.TestCase):
         self.write("claude/a/s.jsonl", {"type": "mode"}, says("/home/me/r", 1, "main"))
         self.assertIn("2 stored", self.run_cli("refresh", "--tenant", "private"))
         self.assertEqual(len(self.rows("FROM messages")), 2)
+
+    def test_unreadable_log_holds_its_session_back(self):
+        main = self.write("claude/a/s.jsonl", says("/x/acme", 1, "x"))
+        self.write("claude/a/s/subagents/agent-1.jsonl", says("/home/me/tmp", 2, "client work"))
+        main.chmod(0)
+        self.assertIn("0 stored", self.run_cli("refresh", "--tenant", "private", code=1))
+        main.chmod(0o600)
+        self.assertIn("2 excluded", self.run_cli("refresh", "--tenant", "private"))
+
+    def test_exclusion_survives_a_rule_change_when_the_log_is_gone(self):
+        main = self.write("claude/a/s.jsonl", says("/x/acme", 1, "x"))
+        self.write("claude/a/s/subagents/agent-1.jsonl", says("/home/me/tmp", 2, "client work"))
+        self.run_cli("refresh", "--tenant", "private")
+        main.unlink()
+        self.set_rules(exclude="(?i)acme|beta")
+        self.assertIn("0 stored", self.run_cli("refresh", "--tenant", "private"))
+
+    def test_log_growing_between_check_and_copy_is_not_stored(self):
+        path = self.write("claude/a/s.jsonl", says("/home/me/r", 1, "ok"))
+        self.write("claude/a/s/subagents/agent-1.jsonl", says("/home/me/tmp", 2, "client work"))
+        # A duckdb that appends a client line to the log right before copying it.
+        fake, real = self.dir / "duckdb", shutil.which(DUCKDB)
+        line = json.dumps(says("/x/acme", 3, "x"))
+        fake.write_text(
+            f"#!/bin/sh\nsql=$(cat)\ncase \"$sql\" in *'COPY (SELECT'*) echo '{line}' >>'{path}';; esac\n"
+            f"printf '%s' \"$sql\" | '{real}' \"$@\"\n"
+        )
+        fake.chmod(0o700)
+        self.assertIn("0 stored, 2 excluded", self.run_cli("refresh", "--tenant", "private", duckdb=str(fake)))
+        self.assertEqual(list((self.dir / "data/private/bronze").glob("*/*")), [])
 
     def test_new_rules_apply_to_stored_logs_whose_source_is_gone(self):
         gone = self.write("claude/a/s.jsonl", says("/home/me/beta", 1, "beta"))
