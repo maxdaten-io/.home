@@ -273,6 +273,8 @@ class AgentLogs(unittest.TestCase):
             {"command": 'cd "/x/orca/workspaces/front-row-ai"'}, {"command": "git -C /x/frontrow status"},
             {"owner": "front-row", "repo": "app"}, {"file_path": "/x/workspaces/frontrow/triage/a.md"},
             {"cmd": "ls", "workdir": "/x/Developer/frontrow"},
+            {"command": "set -e\ncd ~/Developer/frontrow\nls"}, {"command": "x\n\tpushd /y/frontrow"},
+            {"command": "git \\\n-C /x/frontrow log"}, {"command": "for r in\nfront-row/app; do :; done"},
             {"command": "cat ~/.claude/projects/-Users-me-Developer-frontrow-app/x.jsonl"},
         ]  # fmt: skip
         naming = [

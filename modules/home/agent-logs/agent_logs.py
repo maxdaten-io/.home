@@ -94,7 +94,10 @@ def scan(tenant, tool, relation):
             if tool == "claude"
             else "json_extract(json, ['$.payload.arguments', '$.payload.input'])"
         )
-        touched = f"CASE WHEN regexp_matches({inputs}::VARCHAR, {q(tenant['excludeCalls'])}) THEN {q(TOUCHED)} END"
+        # In JSON a line break is the two characters \\n (more backslashes when nested),
+        # which would glue an "n" to the first word of the next line.
+        inputs = rf"regexp_replace({inputs}::VARCHAR, '\\+[nrt]', ' ', 'g')"
+        touched = f"CASE WHEN regexp_matches({inputs}, {q(tenant['excludeCalls'])}) THEN {q(TOUCHED)} END"
     rows = duckdb(
         f"""
         WITH lines AS (SELECT filename, row_number() OVER () AS n, {touched} AS touched,
@@ -185,8 +188,8 @@ def import_bronze(tenant, home, state, save):
         (bronze / tool).mkdir(parents=True, exist_ok=True)
         for leftover in (bronze / tool).glob("*.tmp"):
             leftover.unlink()
-    # "4" is the version of the classification itself; raise it to recheck everything.
-    rules = hashlib.sha256(json.dumps(["4", tenant["include"], tenant["exclude"], tenant.get("excludeCalls")]).encode()).hexdigest()[:12]
+    # "5" is the version of the classification itself; raise it to recheck everything.
+    rules = hashlib.sha256(json.dumps(["5", tenant["include"], tenant["exclude"], tenant.get("excludeCalls")]).encode()).hexdigest()[:12]
     same_rules = state.get("rules") == rules
     # After a rule change, entries that cannot be judged again keep blocking.
     verdicts = {
