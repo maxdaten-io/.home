@@ -22,6 +22,7 @@ let
     cs
     rex
     indie-consultant
+    agent-logs
   ];
 in
 {
