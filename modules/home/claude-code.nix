@@ -320,6 +320,9 @@
           settings = claudeSettings // {
             disableRemoteControl = false;
             disableClaudeAiConnectors = false;
+            # Transcripts are deleted after 30 days by default; keep a year so
+            # past sessions stay available for analysis. Private account only.
+            cleanupPeriodDays = 365;
           };
           tools = claudeTools;
           files = claudeUserFiles;
