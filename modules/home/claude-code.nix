@@ -243,6 +243,24 @@
             }
           ];
         };
+        # Orca's CLI needs its runtime socket, whose name changes per launch, so
+        # allowUnixSockets can't pin it. Browser commands only: `orca *` would
+        # also cover terminals and agents, i.e. arbitrary commands outside the
+        # sandbox.
+        sandbox.excludedCommands = [
+          "orca status *"
+          "orca tab *"
+          "orca snapshot *"
+          "orca screenshot *"
+          "orca goto *"
+          "orca reload *"
+          "orca click *"
+          "orca fill *"
+          "orca scroll *"
+          "orca wait *"
+          "orca console *"
+          "orca network *"
+        ];
         statusLine = {
           type = "command";
           command = "~/.claude/statusline-command";
