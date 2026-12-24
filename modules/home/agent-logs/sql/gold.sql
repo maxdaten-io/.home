@@ -29,7 +29,7 @@ WITH ctx AS (
     FROM tool_calls t
     WHERE t.decision = 'reject' AND t.decision_source LIKE 'user%' AND NOT t.is_copy
 )
-SELECT f.tool, s.project, f.ts, f.signals, mask(right(f.agent_said, 1500)) AS agent_did,
-    mask(left(f.said, 2000)) AS user_said, s.session_id, s.path, f.line_no
+SELECT f.tool, s.project, f.ts, f.signals, right(mask(f.agent_said), 1500) AS agent_did,
+    left(mask(f.said), 2000) AS user_said, s.session_id, s.path, f.line_no
 FROM found f JOIN sessions s USING (tool, source)
 WHERE NOT s.is_subagent;

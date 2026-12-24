@@ -67,113 +67,203 @@ def classify(tenant, places):
     return "unclear"
 
 
-def scan_places(tool, paths):
+def digest_of(tool, key):
+    return hashlib.sha256(f"{tool}:{key}".encode()).hexdigest()[:24]
+
+
+def scan(tool, relation):
+    """Per log in `relation` (filename, json): its places in order, and thread ids."""
     if tool == "claude":
-        where = "json_extract_string(json, ['$.cwd'])"
+        place, link = "['$.cwd']", "[]::VARCHAR[]"
     else:
-        where = (
-            "json_extract_string(json, ['$.payload.cwd', '$.payload.git.repository_url'])"
+        place = "['$.payload.cwd', '$.payload.git.repository_url']"
+        link = (
+            "CASE WHEN json_extract_string(json, '$.type') = 'session_meta' THEN "
+            "json_extract_string(json, ['$.payload.id', '$.payload.parent_thread_id']) END"
         )
-    files = "[" + ",".join(q(p) for p in paths) + "]"
     rows = duckdb(
         f"""
-        WITH lines AS (SELECT filename, row_number() OVER () AS n, unnest({where}) AS place
-                       FROM {READ.format(files)}),
-             places AS (SELECT filename, place, min(n) AS n FROM lines
-                        WHERE place IS NOT NULL GROUP BY ALL)
-        SELECT filename, to_json(list(place ORDER BY n)) AS places FROM places GROUP BY 1;
+        WITH lines AS (SELECT filename, row_number() OVER () AS n,
+                              json_extract_string(json, {place}) AS places, {link} AS links
+                       FROM {relation}),
+             found AS (SELECT filename, n, 'place' AS kind, unnest(places) AS value FROM lines
+                       UNION ALL SELECT filename, n, 'link', unnest(links) FROM lines)
+        SELECT filename, kind, value, min(n) AS n FROM found
+        WHERE value IS NOT NULL GROUP BY ALL ORDER BY n;
         """,
         rows=True,
     )
     result = {}
     for row in rows:
-        places = row["places"]
-        result[row["filename"]] = json.loads(places) if isinstance(places, str) else places
+        result.setdefault(row["filename"], {"place": [], "link": []})[row["kind"]].append(row["value"])
     return result
 
 
-def import_batch(tenant, bronze, manifest, batch):
-    """Copy a batch of changed logs; returns the number stored or removed."""
-    tool = batch[0][0]
-    places = scan_places(tool, [path for _, _, path, _ in batch])
-    copies, changed = [], 0
-    for _, key, path, stamp in batch:
-        digest = hashlib.sha256(f"{tool}:{key}".encode()).hexdigest()[:24]
-        target = bronze / tool / f"{digest}.parquet"
-        state = classify(tenant, places.get(str(path), []))
-        if state == "included":
-            copies.append((key, path, stamp, digest, target, target.with_suffix(".tmp")))
-            continue
-        # A log can turn out to be excluded later, when its cwd changes.
-        if target.exists():
-            target.unlink()
-            changed += 1
-        manifest[digest] = {"stamp": stamp, "state": state}
-    if not copies:
-        return changed
+def scan_logs(tool, items):
+    """items: (tool, key, path, stamp). Returns {digest: (state, links)}."""
+    found = scan(tool, READ.format("[" + ",".join(q(i[2]) for i in items) + "]"))
+    result = {}
+    for _, key, path, _ in items:
+        facts = found.get(str(path), {"place": [], "link": []})
+        # <project>/<session>.jsonl and <project>/<session>/subagents/*.jsonl
+        parts = Path(key).parts
+        links = [parts[1].removesuffix(".jsonl")] if tool == "claude" and len(parts) > 1 else facts["link"]
+        result[digest_of(tool, key)] = (facts["place"], links)
+    return result
+
+
+def in_chunks(items, work, failed):
+    """Run work on chunks; when one fails, retry singly so one bad log blocks no other."""
+    for start in range(0, len(items), CHUNK):
+        batch = items[start : start + CHUNK]
+        try:
+            work(batch)
+        except RuntimeError:
+            for item in batch:
+                try:
+                    work([item])
+                except RuntimeError as error:
+                    failed.append(f"{item[2].name}: {error}")
+
+
+def allowed(manifest):
+    """Digests that may be stored. A session, its sub-agents and child threads
+    stand or fall together: all of them must be `included`."""
+    parent = {}
+
+    def root(x):
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+
+    for digest, entry in manifest.items():
+        for link in entry["links"]:
+            parent[root(link)] = root(digest)
+    blocked = {root(d) for d, entry in manifest.items() if entry["state"] != "included"}
+    return {d for d in manifest if root(d) not in blocked}
+
+
+def copy_logs(bronze, items):
+    tool = items[0][0]
+    copies = []
+    for _, key, path, _ in items:
+        target = bronze / tool / f"{digest_of(tool, key)}.parquet"
+        copies.append((key, path, target, target.with_suffix(".tmp")))
     duckdb(
         "\n".join(
             f"""COPY (SELECT {q(tool)} AS tool, {q(key)} AS source, {q(path)} AS path,
                        row_number() OVER () AS line_no, now() AS imported_at,
                        json::VARCHAR AS raw
                 FROM {READ.format(q(path))}) TO {q(tmp)} (FORMAT parquet, COMPRESSION zstd);"""
-            for key, path, _, _, _, tmp in copies
+            for key, path, _, tmp in copies
         )
     )
-    files = [f for c in copies for f in (c[4], c[5]) if f.exists()]
-    sizes = {
-        r["file_name"]: int(r["num_rows"])
-        for r in duckdb(
-            "SELECT file_name, num_rows FROM parquet_file_metadata(["
-            + ",".join(q(f) for f in files)
-            + "]);",
-            rows=True,
-        )
-    }
-    for _, _, stamp, digest, target, tmp in copies:
+    files = [f for c in copies for f in c[2:] if f.exists()]
+    rows = duckdb(
+        f"SELECT file_name, num_rows FROM parquet_file_metadata([{','.join(map(q, files))}]);",
+        rows=True,
+    )
+    sizes = {r["file_name"]: int(r["num_rows"]) for r in rows}
+    changed = 0
+    for _, _, target, tmp in copies:
         if sizes[str(tmp)] < sizes.get(str(target), 0):
-            # Logs only grow. If one shrank, the copy we hold is the better one.
-            tmp.unlink()
-            manifest[digest] = {"stamp": stamp, "state": "included", "shrunk": True}
-            continue
-        os.replace(tmp, target)
-        manifest[digest] = {"stamp": stamp, "state": "included"}
-        changed += 1
+            tmp.unlink()  # logs only grow; if one shrank, our copy is the better one
+        else:
+            os.replace(tmp, target)
+            changed += 1
     return changed
 
 
-def import_bronze(tenant, home, manifest):
-    bronze = home / "bronze"
+def import_bronze(tenant, home, state, save):
+    """Classify first, then store: nothing reaches bronze before its whole session passes."""
+    bronze, manifest = home / "bronze", state["logs"]
     for tool in ("claude", "codex"):
         (bronze / tool).mkdir(parents=True, exist_ok=True)
         for leftover in (bronze / tool).glob("*.tmp"):
             leftover.unlink()
-    rules = hashlib.sha256(
-        json.dumps([tenant["include"], tenant["exclude"]]).encode()
-    ).hexdigest()[:12]
-    pending = []
+    # "2" is the version of the classification itself; raise it to recheck everything.
+    rules = hashlib.sha256(json.dumps(["2", tenant["include"], tenant["exclude"]]).encode()).hexdigest()[:12]
+    same_rules = state.get("rules") == rules
+
+    def record(digest, places, links):
+        verdict = classify(tenant, places)
+        old = verdicts.get(digest)
+        if old and old["state"] == "excluded":
+            verdict = "excluded"  # stays excluded even if the log is later truncated
+        verdicts[digest] = {"state": verdict, "links": links or (old or {}).get("links", [])}
+
+    verdicts = {d: {"state": e["state"], "links": e["links"]} for d, e in manifest.items()} if same_rules else {}
+    if not same_rules:
+        # Judge stored copies by their own lines: their log may be gone or truncated.
+        for tool in ("claude", "codex"):
+            stored = sorted((bronze / tool).glob("*.parquet"))
+            if not stored:
+                continue
+            files = "[" + ",".join(map(q, stored)) + "]"
+            relation = f"(SELECT source AS filename, raw::JSON AS json FROM read_parquet({files}) ORDER BY source, line_no)"
+            names = duckdb(f"SELECT DISTINCT source FROM read_parquet({files});", rows=True)
+            found = scan(tool, relation)
+            for name in (r["source"] for r in names):
+                facts = found.get(name, {"place": [], "link": []})
+                parts = Path(name).parts
+                links = [parts[1].removesuffix(".jsonl")] if tool == "claude" and len(parts) > 1 else facts["link"]
+                record(digest_of(tool, name), facts["place"], links)
+
+    pending, failed = [], []
     for tool, key, path in discover(tenant):
         try:
             stat = path.stat()
         except FileNotFoundError:
             continue
-        stamp = [stat.st_size, stat.st_mtime_ns, rules]
-        digest = hashlib.sha256(f"{tool}:{key}".encode()).hexdigest()[:24]
-        if manifest.get(digest, {}).get("stamp") != stamp:
+        stamp = [stat.st_size, stat.st_mtime_ns]
+        entry = manifest.get(digest_of(tool, key), {})
+        if not same_rules or entry.get("stamp") != stamp:
             pending.append((tool, key, path, stamp))
-    changed, failed = 0, []
+
+    scanned = set()
+
+    def scan_batch(batch):
+        for digest, (places, links) in scan_logs(batch[0][0], batch).items():
+            record(digest, places, links)
+            scanned.add(digest)
+
     for tool in ("claude", "codex"):
-        mine = [p for p in pending if p[0] == tool]
-        for start in range(0, len(mine), CHUNK):
-            batch = mine[start : start + CHUNK]
-            try:
-                changed += import_batch(tenant, bronze, manifest, batch)
-            except RuntimeError:
-                for item in batch:  # one bad log must not block the others
-                    try:
-                        changed += import_batch(tenant, bronze, manifest, [item])
-                    except RuntimeError as error:
-                        failed.append(f"{item[2].name}: {error}")
+        in_chunks([p for p in pending if p[0] == tool], scan_batch, failed)
+
+    keep = allowed(verdicts)
+    doomed = [f for f in bronze.glob("*/*.parquet") if f.stem not in keep]
+    wanted = []
+    for item in pending:
+        digest = digest_of(item[0], item[1])
+        stored = (bronze / item[0] / f"{digest}.parquet").exists()
+        unchanged = stored and manifest.get(digest, {}).get("stamp") == item[3]
+        if digest in scanned and digest in keep and not unchanged:
+            wanted.append(item)
+    if doomed or wanted:
+        state["dirty"] = True  # durable before bronze changes, so a crash cannot hide it
+        save()
+    for file in doomed:
+        file.unlink()
+    changed, copied = len(doomed), set()
+
+    def copy_batch(batch):
+        nonlocal changed
+        changed += copy_logs(bronze, batch)
+        copied.update(digest_of(i[0], i[1]) for i in batch)
+
+    for tool in ("claude", "codex"):
+        in_chunks([w for w in wanted if w[0] == tool], copy_batch, failed)
+
+    stamps = {digest_of(i[0], i[1]): i[3] for i in pending}
+    logs = {}
+    for digest, verdict in verdicts.items():
+        stamp = manifest.get(digest, {}).get("stamp")
+        if digest in copied or (digest in scanned and verdict["state"] != "included"):
+            stamp = stamps[digest]
+        elif digest not in keep or digest in {digest_of(w[0], w[1]) for w in wanted}:
+            stamp = None  # held back by a relative, or the copy failed: look again next time
+        logs[digest] = {"stamp": stamp, **verdict}
+    state["logs"], state["rules"] = logs, rules
     return changed, failed
 
 
@@ -224,7 +314,7 @@ def refresh(tenant, home, accept_shrink=False):
             return ["another refresh is running"], []
         state_file = home / "state.json"
         state = json.loads(state_file.read_text()) if state_file.exists() else {}
-        manifest = state.setdefault("logs", {})
+        state.setdefault("logs", {})
         started = time.monotonic()
 
         def save():
@@ -232,7 +322,7 @@ def refresh(tenant, home, accept_shrink=False):
             part.write_text(json.dumps(state))
             os.replace(part, state_file)
 
-        changed, failed = import_bronze(tenant, home, manifest)
+        changed, failed = import_bronze(tenant, home, state, save)
         imported = time.monotonic()
         sql_hash = hashlib.sha256(b"".join(f.read_bytes() for f in sql_files())).hexdigest()
         # Saved before the build, so a failed build is retried on the next run.
@@ -249,7 +339,12 @@ def refresh(tenant, home, accept_shrink=False):
             state.update(dirty=False, sql=sql_hash)
             save()
         done = time.monotonic()
-        states = [entry["state"] for entry in manifest.values()]
+        # Count a log under its session's fate, not just its own verdict.
+        keep = allowed(state["logs"])
+        states = [
+            "included" if d in keep else "unclear" if e["state"] == "unclear" else "excluded"
+            for d, e in state["logs"].items()
+        ]
         info = [
             f"{changed} logs changed; {states.count('included')} stored, "
             f"{states.count('excluded')} excluded, {states.count('unclear')} unclear",

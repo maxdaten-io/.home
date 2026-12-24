@@ -179,6 +179,78 @@ class AgentLogs(unittest.TestCase):
         self.assertEqual(self.rows("FROM messages"), [])
         self.assertEqual(list((self.dir / "data/private/bronze").rglob("*.parquet")), [])
 
+    def set_rules(self, **rules):
+        config = json.loads(self.config.read_text())
+        config["tenants"]["private"].update(rules)
+        self.config.write_text(json.dumps(config))
+
+    def test_session_and_subagents_share_one_verdict(self):
+        sub = says("/home/me/tmp", 2, "client work", isSidechain=True)
+        self.write("claude/a/s1.jsonl", says("/x/acme", 1, "x"))
+        self.write("claude/a/s1/subagents/agent-1.jsonl", sub)
+        # Here the parent turns excluded only after its sub-agent was stored.
+        self.write("claude/a/s2.jsonl", says("/home/me/r", 1, "ok"))
+        self.write("claude/a/s2/subagents/agent-2.jsonl", sub)
+        self.write("codex/rollout-p-00000000-0000-0000-0000-00000000000a.jsonl",
+                   codex(0, "session_meta", id="A", cwd="/x/acme"))  # fmt: skip
+        self.write("codex/rollout-c-00000000-0000-0000-0000-00000000000b.jsonl",
+                   codex(0, "session_meta", id="B", parent_thread_id="A", cwd="/home/me/tmp"),
+                   item(1, "UserMessage", "client work"))  # fmt: skip
+        self.assertIn("2 stored, 4 excluded", self.run_cli("refresh", "--tenant", "private"))
+        self.write("claude/a/s2.jsonl", says("/home/me/r", 1, "ok"), says("/x/acme", 3, "x"))
+        self.assertIn("0 stored, 6 excluded", self.run_cli("refresh", "--tenant", "private"))
+        self.assertEqual(self.rows("FROM messages"), [])
+
+    def test_log_held_back_by_an_unclear_relative_is_stored_later(self):
+        self.write("claude/a/s.jsonl", {"type": "mode"})  # no working directory yet
+        self.write("claude/a/s/subagents/agent-1.jsonl", says("/home/me/r", 2, "sub"))
+        self.assertIn("0 stored", self.run_cli("refresh", "--tenant", "private"))
+        self.write("claude/a/s.jsonl", {"type": "mode"}, says("/home/me/r", 1, "main"))
+        self.assertIn("2 stored", self.run_cli("refresh", "--tenant", "private"))
+        self.assertEqual(len(self.rows("FROM messages")), 2)
+
+    def test_new_rules_apply_to_stored_logs_whose_source_is_gone(self):
+        gone = self.write("claude/a/s.jsonl", says("/home/me/beta", 1, "beta"))
+        cut = self.write("claude/a/t.jsonl", says("/home/me/r", 1, "r"), says("/home/me/beta", 2, "beta"))
+        self.write("claude/a/u.jsonl", says("/home/me/r", 1, "kept"))
+        self.run_cli("refresh", "--tenant", "private")
+        gone.unlink()
+        cut.write_text(json.dumps(says("/home/me/r", 1, "r")) + "\n")
+        self.set_rules(exclude="(?i)acme|beta")
+        self.run_cli("refresh", "--tenant", "private")
+        self.assertEqual(self.rows("SELECT text FROM messages"), [{"text": "kept"}])
+
+    def test_removal_survives_a_failed_run(self):
+        self.write("claude/a/s.jsonl", says("/home/me/r", 1, "secret"))
+        self.run_cli("refresh", "--tenant", "private")
+        self.set_rules(exclude="/home/me/r")
+        env = dict(os.environ, AGENT_LOGS_SQL=str(self.dir / "broken"))
+        (self.dir / "broken").mkdir()
+        for name in ("macros", "claude", "codex", "silver", "gold"):
+            (self.dir / "broken" / f"{name}.sql").write_text("SELECT broken;")
+        cmd = [sys.executable, str(ROOT / "agent_logs.py"), "--config", str(self.config), "refresh", "--tenant", "private"]
+        self.assertEqual(subprocess.run(cmd, env=env, capture_output=True, check=False).returncode, 1)
+        self.assertTrue(json.loads((self.dir / "data/private/state.json").read_text())["dirty"])
+        self.run_cli("refresh", "--tenant", "private")
+        self.assertEqual(self.rows("FROM messages"), [])
+
+    def test_secrets_are_masked_before_cutting(self):
+        p, key = "/home/me/r", "ghp_" + "a" * 36
+        self.write(
+            "claude/a/s.jsonl",
+            says(p, 1, "start"),
+            agent(p, 2, "m", text(key + "b" * 1480)),
+            says(p, 3, "no, " + "c" * 1980 + " " + key),
+            agent(p, 4, "n", {"type": "tool_use", "id": "c", "name": "Bash", "input": {}}),
+            claude(p, 5, "user", {"content": [
+                {"type": "tool_result", "tool_use_id": "c", "content": "d" * 1980 + " " + key}]}),
+        )  # fmt: skip
+        self.run_cli("refresh", "--tenant", "private")
+        shown = json.dumps(self.rows("FROM corrections") + self.rows("FROM tool_calls"))
+        self.assertIn("no, ccc", shown)
+        self.assertNotIn("ghp_", shown)
+        self.assertNotIn("aaaa", shown)
+
     def test_incremental_import_and_kept_history(self):
         p = "/home/me/repo"
         one, two = says(p, 1, "one"), says(p, 2, "two")

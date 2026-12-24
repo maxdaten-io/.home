@@ -13,10 +13,10 @@ SELECT tool, session_id, source, line_no, ts, role, author, text, model,
 FROM (SELECT 'claude' AS tool, * FROM claude_messages
       UNION ALL BY NAME SELECT 'codex' AS tool, * FROM codex_messages);
 
--- Input and result are excerpts; source and line_no point at the full record.
+-- Input and result are masked excerpts; source and line_no point at the full record.
 CREATE TABLE tool_calls AS
 SELECT tool, session_id, source, line_no, result_line, ts, call_id, name,
-    left(input, 4000) AS input, is_error, decision, decision_source, left(result, 2000) AS result,
+    excerpt(input, 4000) AS input, is_error, decision, decision_source, excerpt(result, 2000) AS result,
     row_number() OVER (PARTITION BY tool, call_id ORDER BY source, line_no) > 1 AS is_copy
 FROM (SELECT 'claude' AS tool, * FROM claude_tool_calls
       UNION ALL BY NAME SELECT 'codex' AS tool, * FROM codex_tool_calls);
