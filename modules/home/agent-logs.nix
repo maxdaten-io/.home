@@ -82,7 +82,7 @@
             (builtins.readFile ./agent-logs/skill/SKILL.md);
 
         # Neither tool separates accounts reliably: Codex has one folder, and
-        # Claude picks the account by path, which Orca worktrees fall outside of.
+        # Claude used to run Orca worktrees of Front Row repos on the private one.
         # Hence `exclude`. A Front Row tenant would be a second entry here; ask
         # first whether keeping its transcripts is allowed.
         agentLogs.tenants.private = {

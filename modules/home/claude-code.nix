@@ -147,8 +147,9 @@
 
         Two Claude Code accounts are isolated via `CLAUDE_CONFIG_DIR`, selected by
         the wrapped `claude` binary itself (works from any shell or GUI): plain
-        `claude` = private account (`~/.claude`); launched with a CWD under
-        `~/Developer/frontrow/` = Front Row work account (`~/.claude-frontrow`).
+        `claude` = private account (`~/.claude`); launched in
+        `~/Developer/frontrow/`, or in a worktree of a repo from there, = Front Row
+        work account (`~/.claude-frontrow`).
         A pre-set `CLAUDE_CONFIG_DIR` always wins:
         `env CLAUDE_CONFIG_DIR=$HOME/.claude claude` forces private.
       '';
@@ -310,7 +311,7 @@
     in
     {
       # One Claude account per CLAUDE_CONFIG_DIR; the binary wrapper below picks
-      # frontrow under ~/Developer/frontrow. ./claude-code-settings.nix installs
+      # frontrow for Front Row work (./claude-code/account.sh). ./claude-code-settings.nix installs
       # `files` and merges settings/tools into each mutable settings.json.
       # Per-profile override:
       # `settings = claudeSettings // { enableArtifact = false; };`.
@@ -444,7 +445,7 @@
                 --set DISABLE_INSTALLATION_CHECKS 1 \
                 --set-default CLAUDE_CODE_SHELL "${pkgs.bash}/bin/bash" \
                 --run 'export GITHUB_PERSONAL_ACCESS_TOKEN=$(security find-generic-password -s "github-pat" -w 2>/dev/null)' \
-                --run 'if [ -z "''${CLAUDE_CONFIG_DIR:-}" ]; then case "$PWD/" in "$HOME/Developer/frontrow/"*) export CLAUDE_CONFIG_DIR="$HOME/.claude-frontrow" ;; esac; fi' \
+                --run 'source ${pkgs.replaceVars ./claude-code/account.sh { inherit (pkgs) git; }}' \
                 --run 'source ${pkgs.replaceVars ./claude-code/devenv-env.sh { inherit (pkgs) coreutils git; }}' \
                 --prefix PATH : "${
                   pkgs.lib.makeBinPath (
