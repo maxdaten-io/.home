@@ -88,11 +88,13 @@ def scan(tenant, tool, relation):
         )
     touched = "NULL"
     if tenant.get("excludeCalls"):
-        kinds, field = ("'assistant'", "$.type") if tool == "claude" else ("'function_call', 'custom_tool_call'", "$.payload.type")
-        touched = (
-            f"CASE WHEN json_extract_string(json, '{field}') IN ({kinds}) "
-            f"AND regexp_matches(json::VARCHAR, {q(tenant['excludeCalls'])}) THEN {q(TOUCHED)} END"
+        # Inputs only: what the agent says or reads may well name an excluded place.
+        inputs = (
+            "json_extract(json, '$.message.content[*].input')"
+            if tool == "claude"
+            else "json_extract(json, ['$.payload.arguments', '$.payload.input'])"
         )
+        touched = f"CASE WHEN regexp_matches({inputs}::VARCHAR, {q(tenant['excludeCalls'])}) THEN {q(TOUCHED)} END"
     rows = duckdb(
         f"""
         WITH lines AS (SELECT filename, row_number() OVER () AS n, {touched} AS touched,
@@ -183,8 +185,8 @@ def import_bronze(tenant, home, state, save):
         (bronze / tool).mkdir(parents=True, exist_ok=True)
         for leftover in (bronze / tool).glob("*.tmp"):
             leftover.unlink()
-    # "3" is the version of the classification itself; raise it to recheck everything.
-    rules = hashlib.sha256(json.dumps(["3", tenant["include"], tenant["exclude"], tenant.get("excludeCalls")]).encode()).hexdigest()[:12]
+    # "4" is the version of the classification itself; raise it to recheck everything.
+    rules = hashlib.sha256(json.dumps(["4", tenant["include"], tenant["exclude"], tenant.get("excludeCalls")]).encode()).hexdigest()[:12]
     same_rules = state.get("rules") == rules
     # After a rule change, entries that cannot be judged again keep blocking.
     verdicts = {

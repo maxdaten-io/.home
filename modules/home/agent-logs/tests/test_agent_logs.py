@@ -264,6 +264,38 @@ class AgentLogs(unittest.TestCase):
         )
         self.assertIn("1 stored, 2 excluded", self.run_cli("refresh", "--tenant", "private"))
 
+    def test_front_row_pattern(self):
+        self.set_rules(excludeCalls=(ROOT / "front-row-calls.regex").read_text().strip())
+        touching = [
+            {"command": "gh repo clone front-row/app"}, {"command": "gh pr list -R front-row-ai/app"},
+            {"command": "git clone git@github.com:FrontRow/app"}, {"command": "gh search prs org:front-row"},
+            {"command": "cat ~/Developer/frontrow/.envrc"}, {"command": "cd ~/Developer/frontrow && ls"},
+            {"command": 'cd "/x/orca/workspaces/front-row-ai"'}, {"command": "git -C /x/frontrow status"},
+            {"owner": "front-row", "repo": "app"}, {"file_path": "/x/workspaces/frontrow/triage/a.md"},
+            {"cmd": "ls", "workdir": "/x/Developer/frontrow"},
+            {"command": "cat ~/.claude/projects/-Users-me-Developer-frontrow-app/x.jsonl"},
+        ]  # fmt: skip
+        naming = [
+            {"command": "echo 'never work in ~/Developer/frontrow.'"}, {"content": "`~/Developer/frontrow/` = work"},
+            {"command": "rg -i front-row docs"}, {"command": "jq . ~/.claude-frontrow/settings.json"},
+            {"command": "cat ~/.colima/frontrow/colima.yaml"}, {"content": 'exclude = "(?i)front[-_]*row";'},
+            {"content": "a CWD under\n~/Developer/frontrow/ = Front Row work account"},
+        ]  # fmt: skip
+        for n, given in enumerate(touching + naming):
+            use = {"type": "tool_use", "id": f"c{n}", "name": "T", "input": given}
+            self.write(f"claude/a/s{n:02}.jsonl", says("/home/me/r", 1, str(n)), agent("/home/me/r", 2, f"m{n}", text("I could cd ~/Developer/frontrow/app"), use))
+            nested = json.dumps(given)
+            self.write(
+                f"codex/rollout-z-00000000-0000-0000-0000-0000000001{n:02}.jsonl",
+                codex(0, "session_meta", cwd="/home/me/r"),
+                codex(1, "response_item", type="function_call", call_id=f"d{n}", name="t", arguments=nested),
+            )
+        self.run_cli("refresh", "--tenant", "private")
+        stored = {(r["tool"], int(r["n"])) for r in self.rows(
+            "SELECT tool, CASE tool WHEN 'claude' THEN source[4:5] ELSE source[-8:-7] END AS n FROM sessions")}  # fmt: skip
+        expected = range(len(touching), len(touching + naming))
+        self.assertEqual(stored, {(tool, n) for tool in ("claude", "codex") for n in expected})
+
     def test_tool_failures_can_start_at_a_date(self):
         self.calls(("Bash", {"command": "crop.py"}, "Exit code 1\nModuleNotFoundError: No module named 'PIL'", True))
         self.assertEqual(

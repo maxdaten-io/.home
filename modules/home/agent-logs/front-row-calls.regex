@@ -1,0 +1,1 @@
+(?i)(^|[\s"'=:(]|\b(github\.com|repos|developer|workspaces|tmp)/)front[-_]*row[-_a-z0-9]*/[^\s"'`\\*),;]|-(developer|workspaces)-front[-_]*row|\.claude-frontrow/projects/[^\s"'`\\*),;]|\\?"(owner|org|organization)\\?"\s*:\s*\\?"front[-_]*row|\b(org|owner|user):front[-_]*row|(\bcd|\bpushd|\s-C|\\?"(workdir|cwd|path)\\?"\s*:)\s*\\*["']?[^\s"'`\\;&|]*/front[-_]*row

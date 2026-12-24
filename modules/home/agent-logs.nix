@@ -64,7 +64,7 @@
                 excludeCalls = lib.mkOption {
                   type = lib.types.str;
                   default = "";
-                  description = "Regex over raw log lines of tool calls; a session with a match is not stored.";
+                  description = "Regex over the JSON input of tool calls; a session with a match is not stored.";
                 };
               };
             }
@@ -109,9 +109,9 @@
             ]
             ++ [ "/private/tmp" ];
           exclude = "(?i)front[-_]*row";
-          # Work on Front Row from a private folder: a file or repo inside it. The
-          # bare folder is allowed, as this config and CLAUDE.md mention it.
-          excludeCalls = ''(?i)(github\.com[/:]|-R |--repo[ =]|repos/|(Developer|workspaces)/)\\?["']?front[-_]*row[-_a-z0-9]*/[a-z0-9]'';
+          # Work on Front Row from a private folder: a file or repo inside it, or
+          # entering it. Naming the folder is allowed; this config does.
+          excludeCalls = lib.trim (builtins.readFile ./agent-logs/front-row-calls.regex);
         };
 
         launchd.agents.agent-logs = {
