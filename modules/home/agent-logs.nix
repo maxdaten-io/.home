@@ -61,6 +61,11 @@
                   default = "";
                   description = "Regex; a session with any matching working directory or git remote is not stored.";
                 };
+                excludeCalls = lib.mkOption {
+                  type = lib.types.str;
+                  default = "";
+                  description = "Regex over raw log lines of tool calls; a session with a match is not stored.";
+                };
               };
             }
           );
@@ -69,6 +74,12 @@
 
       config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         home.packages = [ agent-logs ];
+
+        # The skill reads the store of the account it is installed for, so excerpts
+        # only ever go back to that account.
+        claude.profiles.private.files."skills/retro-trends/SKILL.md".text =
+          builtins.replaceStrings [ "@tenant@" "@dataDir@" ] [ "private" cfg.dataDir ]
+            (builtins.readFile ./agent-logs/skill/SKILL.md);
 
         # Neither tool separates accounts reliably: Codex has one folder, and
         # Claude picks the account by path, which Orca worktrees fall outside of.
@@ -88,7 +99,7 @@
               "Developer/3rd-party"
               "Documents"
               "Library/Application Support/Claude"
-              ".orca/bots"
+              # Not .orca/bots: the bot reports on Front Row pull requests.
               # Listed per repo, so a new client repo is not picked up unnoticed.
               "orca/workspaces/.home"
               "orca/workspaces/betrieb.systems"
@@ -98,6 +109,9 @@
             ]
             ++ [ "/private/tmp" ];
           exclude = "(?i)front[-_]*row";
+          # Work on Front Row from a private folder: a file or repo inside it. The
+          # bare folder is allowed, as this config and CLAUDE.md mention it.
+          excludeCalls = ''(?i)(github\.com[/:]|-R |--repo[ =]|repos/|(Developer|workspaces)/)\\?["']?front[-_]*row[-_a-z0-9]*/[a-z0-9]'';
         };
 
         launchd.agents.agent-logs = {

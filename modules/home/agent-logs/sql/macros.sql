@@ -19,6 +19,12 @@ CREATE MACRO own_text(t) AS trim(regexp_replace(regexp_replace(regexp_replace(re
     '(?s)(PLEASE IMPLEMENT THIS PLAN:|Attached browser context from ).*$', ''),
     '(?m)^\s*>.*$', '', 'g'), chr(10) || ' ');
 
+-- Codex wraps comments on its answer in boilerplate; keep the comments.
+CREATE MACRO said_of(t) AS CASE WHEN t LIKE '%# Response annotations:%'
+    THEN trim(concat(array_to_string(regexp_extract_all(t, '"annotation":"((?:[^"\\]|\\.)*)"', 1), chr(10)), chr(10),
+        regexp_extract(t, '(?s)## My request:?\s*(.*)$', 1)), chr(10) || ' ')
+    ELSE own_text(t) END;
+
 -- Mask before cutting: a cut can split a token so that it no longer matches.
 CREATE MACRO mask(t) AS regexp_replace(regexp_replace(regexp_replace(t,
     '(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)|^[A-Za-z0-9+/=\s]*-----END [A-Z ]*PRIVATE KEY-----)', '[masked]', 'g'),
@@ -70,6 +76,7 @@ CREATE MACRO error_type_of(outcome, decision_source, program, command, exit_code
     WHEN regexp_matches(r, '(?i)command not found|: not found\b.*\bsh\b|unknown command: ') THEN 'missing command'
     WHEN exit_code = 1 AND program IN ('grep', 'rg', 'diff', 'cmp', 'test', '[', 'pgrep', 'which', 'fd') THEN 'no match'
     WHEN regexp_matches(command, '(?i)\b(cargo|go|npm|pnpm|yarn|bun|just|make|stack|cabal|gradlew?|devenv|nix|terraform|pytest|bats)\b[^;|&\n]*\b(test|tests|check|lint|clippy|build|validate|typecheck|bats)\b|\b(pytest|treefmt|shellcheck|tsc|eslint)\b') THEN 'check failed'
+    WHEN regexp_matches(r, 'No module named|Cannot find (module|package) ') THEN 'missing module'
     WHEN regexp_matches(r, '(?i)unauthori[sz]ed|\b40[13]\b|not logged in|sign in|authentication (failed|required)|invalid credentials|permission.?denied|operation not permitted') THEN 'no access'
     WHEN exit_code IN (124, 137, 143) OR regexp_matches(r, '(?i)timed? ?out') THEN 'timeout'
     WHEN regexp_matches(r, '(?i)could not resolve host|connection refused|network is unreachable|failed to connect') THEN 'network'

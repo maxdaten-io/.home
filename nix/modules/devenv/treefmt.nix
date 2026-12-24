@@ -48,7 +48,7 @@ let
     # other Jekyll/Hugo/MkDocs-style markdown.
     programs.mdformat = {
       enable = true;
-      package = pkgs.mdformat.withPlugins (ps: with ps; [ mdformat-frontmatter ]);
+      plugins = ps: [ ps.mdformat-frontmatter ];
     };
   };
 in

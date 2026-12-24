@@ -49,7 +49,7 @@ class AgentLogs(unittest.TestCase):
         self.dir = Path(tmp.name)
         tenant = lambda inc, exc: {  # noqa: E731
             "claude": [str(self.dir / "claude")], "codex": [str(self.dir / "codex")],
-            "include": [inc], "exclude": exc,
+            "include": [inc], "exclude": exc, "excludeCalls": exc and "github.com/acme",
         }  # fmt: skip
         self.config = self.dir / "config.json"
         self.config.write_text(json.dumps({
@@ -132,10 +132,19 @@ class AgentLogs(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(
             [tuple(r.values()) for r in self.rows(
-                "SELECT error_type, cause, expected FROM tool_failures ORDER BY cause, error_type")],
+                "SELECT error_type, cause, expected FROM tool_failures() ORDER BY cause, error_type")],
             [("not found", "Read", False), ("check failed", "cargo", True), ("wrong usage", "foo", False),
              ("hidden", "git", False), ("missing command", "magick", False), ("no match", "rg", True)],
         )  # fmt: skip
+
+    def test_moment_shows_masked_context(self):
+        self.calls(*[("Bash", {"command": f"step{n}"}, "token=abcdefgh12345678", n == 5) for n in range(10)])
+        path = self.dir / "claude/repo/s.jsonl"
+        out = self.run_cli("query", "--tenant", "private", f"FROM moment('{path}', 11, around := 2)")
+        rows = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([r["said"] for r in rows], ["step3", "step4", "step5", "step6", "step7"])
+        self.assertEqual([r["here"] for r in rows], [False, False, True, False, False])
+        self.assertNotIn("abcdefgh", out)
 
     def test_workaround_links_a_failure_to_what_worked(self):
         self.calls(
@@ -157,7 +166,7 @@ class AgentLogs(unittest.TestCase):
         self.calls(("Read", {"file_path": "/a"}, big, False), ("Read", {"file_path": "/a"}, big, False),
                    ("Read", {"file_path": "/a"}, "changed", False))  # fmt: skip
         self.assertEqual(
-            self.rows("SELECT calls::INT AS c, total_ktokens AS t, repeats::INT AS r, repeat_ktokens AS k FROM expensive_calls"),
+            self.rows("SELECT calls::INT AS c, total_ktokens AS t, repeats::INT AS r, repeat_ktokens AS k FROM expensive_calls()"),
             [{"c": 3, "t": 20, "r": 1, "k": 10}],
         )
 
@@ -242,6 +251,26 @@ class AgentLogs(unittest.TestCase):
         self.assertEqual(self.rows("SELECT text FROM messages", "acme"), [{"text": "theirs"}])
         state = (self.dir / "data/private/state.json").read_text()
         self.assertNotIn("acme", state.lower())
+
+    def test_session_working_on_an_excluded_repo_is_not_stored(self):
+        p = "/home/me/repo"
+        use = lambda c: {"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": c}}  # noqa: E731
+        self.write("claude/a/s1.jsonl", says(p, 1, "x"), agent(p, 2, "m", use("gh pr view github.com/acme/r")))
+        self.write("claude/a/s2.jsonl", says(p, 1, "github.com/acme is only mentioned"), agent(p, 2, "n", use("ls")))
+        self.write(
+            "codex/rollout-y-00000000-0000-0000-0000-00000000000d.jsonl",
+            codex(0, "session_meta", cwd=p),
+            codex(1, "response_item", type="function_call", call_id="c", name="shell", arguments="git clone github.com/acme/r"),
+        )
+        self.assertIn("1 stored, 2 excluded", self.run_cli("refresh", "--tenant", "private"))
+
+    def test_tool_failures_can_start_at_a_date(self):
+        self.calls(("Bash", {"command": "crop.py"}, "Exit code 1\nModuleNotFoundError: No module named 'PIL'", True))
+        self.assertEqual(
+            self.rows("SELECT error_type, cause FROM tool_failures(since := '2025-12-31')"),
+            [{"error_type": "missing module", "cause": "PIL"}],
+        )
+        self.assertEqual(self.rows("FROM tool_failures(since := '2026-01-02')"), [])
 
     def test_log_that_becomes_excluded_is_removed(self):
         rec = says("/home/me/repo", 1, "hello")

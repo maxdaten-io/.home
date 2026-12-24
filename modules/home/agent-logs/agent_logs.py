@@ -5,8 +5,8 @@ silver  tables in <data>/<tenant>/agent-logs.duckdb, rebuilt from all of bronze
 gold    views in the same database
 
 Tenants never share a file. A log is stored only if it starts in one of the
-tenant's `include` folders and none of its working directories or git remotes
-matches `exclude`.
+tenant's `include` folders, none of its working directories or git remotes matches
+`exclude`, and none of its tool calls matches `excludeCalls`.
 """
 
 import argparse
@@ -57,8 +57,13 @@ def discover(tenant):
     return [(tool, key, path) for (tool, key), path in sorted(found.items())]
 
 
+TOUCHED = "excluded tool call"
+
+
 def classify(tenant, places):
-    """places: working directories in order, then git remotes."""
+    """places: working directories in order, git remotes, and TOUCHED if a call matched."""
+    if TOUCHED in places:
+        return "excluded"
     if any(re.search(tenant["exclude"], p) for p in places if tenant["exclude"]):
         return "excluded"
     first = next((p for p in places if p.startswith("/")), None)
@@ -71,7 +76,7 @@ def digest_of(tool, key):
     return hashlib.sha256(f"{tool}:{key}".encode()).hexdigest()[:24]
 
 
-def scan(tool, relation):
+def scan(tenant, tool, relation):
     """Per log in `relation` (filename, json): its places in order, and thread ids."""
     if tool == "claude":
         place, link = "['$.cwd']", "[]::VARCHAR[]"
@@ -81,12 +86,20 @@ def scan(tool, relation):
             "CASE WHEN json_extract_string(json, '$.type') = 'session_meta' THEN "
             "json_extract_string(json, ['$.payload.id', '$.payload.parent_thread_id']) END"
         )
+    touched = "NULL"
+    if tenant.get("excludeCalls"):
+        kinds, field = ("'assistant'", "$.type") if tool == "claude" else ("'function_call', 'custom_tool_call'", "$.payload.type")
+        touched = (
+            f"CASE WHEN json_extract_string(json, '{field}') IN ({kinds}) "
+            f"AND regexp_matches(json::VARCHAR, {q(tenant['excludeCalls'])}) THEN {q(TOUCHED)} END"
+        )
     rows = duckdb(
         f"""
-        WITH lines AS (SELECT filename, row_number() OVER () AS n,
+        WITH lines AS (SELECT filename, row_number() OVER () AS n, {touched} AS touched,
                               json_extract_string(json, {place}) AS places, {link} AS links
                        FROM {relation}),
              found AS (SELECT filename, n, 'place' AS kind, unnest(places) AS value FROM lines
+                       UNION ALL SELECT filename, n, 'place', touched FROM lines
                        UNION ALL SELECT filename, n, 'link', unnest(links) FROM lines)
         SELECT filename, kind, value, min(n) AS n FROM found
         WHERE value IS NOT NULL GROUP BY ALL ORDER BY n;
@@ -151,11 +164,12 @@ def copy_logs(tool, copies):
     )
 
 
-def scan_stored(tool, files):
+def scan_stored(tenant, tool, files):
     """Like scan(), over bronze files: {source: facts}, with every source present."""
     files = "[" + ",".join(map(q, files)) + "]"
     names = duckdb(f"SELECT DISTINCT source FROM read_parquet({files});", rows=True)
     found = scan(
+        tenant,
         tool,
         f"(SELECT source AS filename, raw::JSON AS json FROM read_parquet({files}) ORDER BY source, line_no)",
     )
@@ -169,8 +183,8 @@ def import_bronze(tenant, home, state, save):
         (bronze / tool).mkdir(parents=True, exist_ok=True)
         for leftover in (bronze / tool).glob("*.tmp"):
             leftover.unlink()
-    # "2" is the version of the classification itself; raise it to recheck everything.
-    rules = hashlib.sha256(json.dumps(["2", tenant["include"], tenant["exclude"]]).encode()).hexdigest()[:12]
+    # "3" is the version of the classification itself; raise it to recheck everything.
+    rules = hashlib.sha256(json.dumps(["3", tenant["include"], tenant["exclude"], tenant.get("excludeCalls")]).encode()).hexdigest()[:12]
     same_rules = state.get("rules") == rules
     # After a rule change, entries that cannot be judged again keep blocking.
     verdicts = {
@@ -192,7 +206,7 @@ def import_bronze(tenant, home, state, save):
         # Judge stored copies by their own lines: their log may be gone or truncated.
         for tool in ("claude", "codex"):
             stored = sorted((bronze / tool).glob("*.parquet"))
-            for key, facts in (scan_stored(tool, stored) if stored else {}).items():
+            for key, facts in (scan_stored(tenant, tool, stored) if stored else {}).items():
                 record(tool, key, facts)
 
     pending, failed = [], []
@@ -212,7 +226,7 @@ def import_bronze(tenant, home, state, save):
 
     def scan_batch(batch):
         tool = batch[0][0]
-        found = scan(tool, READ.format("[" + ",".join(q(i[2]) for i in batch) + "]"))
+        found = scan(tenant, tool, READ.format("[" + ",".join(q(i[2]) for i in batch) + "]"))
         for _, key, path, _ in batch:
             record(tool, key, found.get(str(path), {"place": [], "link": []}))
             scanned.add(digest_of(tool, key))
@@ -241,7 +255,7 @@ def import_bronze(tenant, home, state, save):
         copies = [(digest_of(tool, key), key, path, target, tmp) for _, key, path, target, tmp in batch]
         copy_logs(tool, copies)
         # The log may have grown since it was judged; judge the bytes we hold.
-        for key, facts in scan_stored(tool, [c[4] for c in copies]).items():
+        for key, facts in scan_stored(tenant, tool, [c[4] for c in copies]).items():
             record(tool, key, facts)
         ready.extend(copies)
 
@@ -413,7 +427,9 @@ def main():
         parser.error(f"unknown tenant {args.tenant}; configured: {', '.join(tenants)}")
     if args.command == "query":
         db = data / args.tenant / "agent-logs.duckdb"
-        os.execvp(DUCKDB, [DUCKDB, "-readonly", str(db)] + (["-c", args.sql] if args.sql else []))
+        # Tables cut long values to the terminal width; a script or agent gets all of it.
+        mode = [] if sys.stdout.isatty() else ["-jsonlines"]
+        os.execvp(DUCKDB, [DUCKDB, "-readonly", *mode, str(db)] + (["-c", args.sql] if args.sql else []))
     status = 0
     for name in [args.tenant] if args.tenant else tenants:
         home = data / name

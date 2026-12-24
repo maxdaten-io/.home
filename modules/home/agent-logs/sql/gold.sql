@@ -2,7 +2,7 @@
 -- a verdict: `wording` in particular matches plain instructions too.
 CREATE VIEW corrections AS
 WITH ctx AS (
-    SELECT *, own_text(text) AS said,
+    SELECT *, said_of(text) AS said,
         last_value(CASE WHEN author = 'agent' THEN text END IGNORE NULLS) OVER before AS agent_said,
         max(CASE WHEN author = 'interrupt' THEN line_no END) OVER before AS interrupt_line,
         max(CASE WHEN author = 'human' THEN line_no END) OVER before AS previous_human_line
@@ -30,15 +30,14 @@ WITH ctx AS (
     WHERE t.decision = 'reject' AND t.decision_source LIKE 'user%' AND NOT t.is_copy
 )
 SELECT f.tool, s.project, f.ts, f.signals, right(mask(f.agent_said), 1500) AS agent_did,
-    left(mask(f.said), 2000) AS user_said, s.session_id, s.path, f.line_no
+    left(mask(f.said), 2000) AS user_said, s.root_session, s.path, f.line_no
 FROM found f JOIN sessions s USING (tool, source)
 WHERE NOT s.is_subagent;
 
--- What keeps failing, one row per cause. Rank by sessions: a cause seen in many
--- sessions is the environment's fault. `expected` marks ordinary outcomes such
--- as a red test or a search without a match.
-CREATE VIEW tool_failures AS
-WITH failures AS (
+-- Every failed call with its cause. `expected` marks ordinary outcomes such as a
+-- red test or a search without a match.
+CREATE VIEW failures AS
+WITH failed AS (
     SELECT t.*, s.project, s.root_session, s.path,
         coalesce(regexp_replace(error, '\s+', ' ', 'g'), '') AS message
     FROM tool_calls t JOIN sessions s USING (tool, source)
@@ -47,18 +46,29 @@ WITH failures AS (
     SELECT *, CASE
             WHEN error_type = 'missing command' THEN coalesce(nullif(regexp_extract(message, 'command not found: ([\w.+-]+)', 1), ''),
                 nullif(regexp_extract(message, '([\w.+-]+): (?:command )?not found', 1), ''), program, name)
+            WHEN error_type = 'missing module' THEN regexp_extract(message, '(?:No module named|Cannot find (?:module|package)) ["'']?([\w./@-]+)', 1)
+            -- "PreToolUse:Bash hook error: <the hook's own words>"; its first two name the hook.
+            WHEN error_type = 'denied by hook' THEN name || ': ' || regexp_extract(message, 'hook error: *(\S+ \S+)', 1)
             WHEN error_type LIKE 'denied%' OR (command IS NULL AND error_type = 'other')
                 THEN name || ': ' || left(regexp_replace(message, '"[^"]*"|/\S+|\d+', '…', 'g'), 70)
             ELSE coalesce(program, name)
         END AS cause
-    FROM failures
+    FROM failed
 )
-SELECT error_type, cause, error_type IN ('check failed', 'no match', 'interrupted', 'silent exit') AS expected,
-    count(DISTINCT root_session) AS sessions, count(*) AS failures,
-    list(DISTINCT tool ORDER BY tool) AS tools, list(DISTINCT project ORDER BY project) AS projects,
-    max(ts) AS last_seen, left(arg_max(message, ts), 300) AS example,
+SELECT tool, project, ts, error_type, cause, error_type IN ('check failed', 'no match', 'interrupted', 'silent exit') AS expected,
+    -- The message without what differs per call. One problem can hide behind many programs.
+    left(regexp_replace(message, '(/|~|\./)\S+|"[^"]*"|''[^'']*''|\b[0-9a-f]{7,}\b|\d+', '…', 'g'), 90) AS symptom,
+    left(message, 300) AS message, left(coalesce(command, input), 400) AS call, root_session, path, line_no
+FROM caused;
+
+-- What keeps failing since a date, one row per cause. A cause seen in many
+-- sessions on several days is the environment's fault.
+CREATE MACRO tool_failures(since := '2000-01-01') AS TABLE
+SELECT error_type, cause, expected, count(DISTINCT root_session) AS sessions, count(DISTINCT ts::DATE) AS days,
+    count(*) AS failures, list(DISTINCT tool ORDER BY tool) AS tools, list(DISTINCT project ORDER BY project) AS projects,
+    min(ts) AS first_seen, max(ts) AS last_seen, arg_max(message, ts) AS example,
     arg_max(path, ts) AS path, arg_max(line_no, ts) AS line_no
-FROM caused GROUP BY ALL;
+FROM failures WHERE ts >= since::TIMESTAMPTZ GROUP BY ALL;
 
 -- A failure and what the agent did about it within its next 12 calls. Two calls
 -- belong together when they share enough words; a guess, so read before judging.
@@ -100,13 +110,13 @@ LEFT JOIN related r ON r.tool = f.tool AND r.source = f.source AND r.seq = f.seq
 -- only the first read, though output stays in context afterwards. `repeats` are
 -- calls whose input and output both match an earlier call in the same session.
 -- Minutes include waiting for approval, but not questions put to the user.
-CREATE VIEW expensive_calls AS
+CREATE MACRO expensive_calls(since := '2000-01-01') AS TABLE
 WITH calls AS (
     SELECT t.* REPLACE (CASE WHEN name NOT IN ('request_user_input', 'AskUserQuestion', 'ExitPlanMode')
             THEN duration_s END AS duration_s),
         s.project, s.root_session, s.path, row_number() OVER (
             PARTITION BY t.tool, t.source, name, input_hash, result_hash ORDER BY t.line_no) > 1 AND result_chars > 0 AS is_repeat
-    FROM tool_calls t JOIN sessions s USING (tool, source) WHERE NOT is_copy
+    FROM tool_calls t JOIN sessions s USING (tool, source) WHERE NOT is_copy AND t.ts >= since::TIMESTAMPTZ
 )
 SELECT tool, project, name, program, count(DISTINCT root_session) AS sessions, count(*) AS calls,
     round(sum(result_chars) / 4000)::INT AS total_ktokens, round(avg(result_chars) / 4000, 1) AS avg_ktokens,
@@ -117,3 +127,19 @@ SELECT tool, project, name, program, count(DISTINCT root_session) AS sessions, c
     left(arg_max(coalesce(command, input), result_chars), 300) AS biggest_call,
     arg_max(path, result_chars) AS path, arg_max(line_no, result_chars) AS line_no
 FROM calls GROUP BY ALL;
+
+-- What happened around a line of a log, masked and cut: FROM moment(path, line_no).
+CREATE MACRO moment(log_path, at_line, around := 8) AS TABLE
+WITH steps AS (
+    SELECT m.line_no, m.ts, m.author AS who, left(mask(m.text), 1500) AS said, NULL AS result
+    FROM messages m JOIN sessions s USING (tool, source) WHERE s.path = log_path AND m.text <> ''
+    UNION ALL
+    SELECT t.line_no, t.ts, t.name || ' (' || coalesce(t.error_type, t.outcome) || ')',
+        left(coalesce(t.command, t.input), 800),
+        CASE WHEN t.is_error THEN left(t.result, 1000) ELSE left(t.result, 200) END
+    FROM tool_calls t JOIN sessions s USING (tool, source) WHERE s.path = log_path
+), numbered AS (SELECT *, row_number() OVER (ORDER BY line_no) AS n FROM steps),
+-- A rejection points at the result's line, so anchor on the last step before it.
+anchor AS (SELECT coalesce(max(n), 1) AS a FROM numbered WHERE line_no <= at_line)
+SELECT line_no, line_no = max(CASE WHEN n = a THEN line_no END) OVER () AS here, who, said, result
+FROM numbered, anchor WHERE n BETWEEN a - around AND a + around ORDER BY n;
