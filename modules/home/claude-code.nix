@@ -339,6 +339,13 @@
           settings = claudeSettings // {
             disableRemoteControl = false;
             disableClaudeAiConnectors = false;
+            # Read-only terminal access; never `orca terminal *` (send = shell).
+            sandbox = claudeSettings.sandbox // {
+              excludedCommands = claudeSettings.sandbox.excludedCommands ++ [
+                "orca terminal list *"
+                "orca terminal read *"
+              ];
+            };
             # Transcripts are deleted after 30 days by default; keep a year so
             # past sessions stay available for analysis. Private account only.
             cleanupPeriodDays = 365;
