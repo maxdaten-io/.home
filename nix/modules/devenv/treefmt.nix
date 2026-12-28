@@ -48,7 +48,20 @@ let
     # other Jekyll/Hugo/MkDocs-style markdown.
     programs.mdformat = {
       enable = true;
-      plugins = ps: [ ps.mdformat-frontmatter ];
+      # TEMPORARY: backport of NixOS/nixpkgs#607819; 2.0.10 rejects flit-core 4.
+      # Drop the override once nixpkgs-unstable contains it.
+      plugins = ps: [
+        (ps.mdformat-frontmatter.overridePythonAttrs rec {
+          version = "2.3.0";
+          src = pkgs.fetchFromGitHub {
+            owner = "butler54";
+            repo = "mdformat-frontmatter";
+            tag = "v${version}";
+            hash = "sha256-qFHYU49jiJaxJxxv84RUcdo6ktbwfnJMowLTIvVAw+I=";
+          };
+          build-system = [ ps.hatchling ];
+        })
+      ];
     };
   };
 in

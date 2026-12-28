@@ -63,7 +63,13 @@ in
           xz
 
           peco
-          git-ignore
+          # TEMPORARY: cargo nests build dirs one level deeper, so build.rs now writes
+          # its assets into $releaseDir. Drop once plain `git-ignore` builds again.
+          (git-ignore.overrideAttrs (old: {
+            postInstall =
+              builtins.replaceStrings [ "$releaseDir/../assets" ] [ "$releaseDir/assets" ]
+                old.postInstall;
+          }))
 
           # shell tools
           ripgrep
@@ -81,7 +87,9 @@ in
           antigravity-cli # agy
 
           mgrep
-          spec-kit
+          # TEMPORARY: nixpkgs' metadata check looks for a dist named after pname, but
+          # upstream's is `specify-cli`. Drop once plain `spec-kit` builds again.
+          (spec-kit.overridePythonAttrs { dontCheckPythonMetadata = true; })
           #> ERROR: Could not find a version that satisfies the requirement keyring<24.0,>=23.4 (from yubikey-manager) (from versions: none)
           #> ERROR: No matching distribution found for keyring<24.0,>=23.4
           # yubikey-manager

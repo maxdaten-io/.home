@@ -14,7 +14,16 @@
         threadedRuntime = false;
       } (builtins.readFile ./claude-code/statusline.hs);
 
-      claude-python = pkgs.python3.withPackages (ps: [ ps.anthropic ]);
+      # TEMPORARY: backport of NixOS/nixpkgs#607860 (darwin sandbox test failure).
+      # Drop the override once nixpkgs-unstable contains it.
+      claude-python = pkgs.python3.withPackages (ps: [
+        (ps.anthropic.overridePythonAttrs (old: {
+          disabledTests = old.disabledTests ++ [
+            "test_aiohttp_refused_connection_is_not_a_timeout"
+          ];
+          __darwinAllowLocalNetworking = true;
+        }))
+      ]);
 
       notebooklm = pkgs.python3Packages.buildPythonApplication rec {
         pname = "notebooklm-py";
