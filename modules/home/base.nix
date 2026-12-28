@@ -87,9 +87,6 @@ in
           antigravity-cli # agy
 
           mgrep
-          # TEMPORARY: nixpkgs' metadata check looks for a dist named after pname, but
-          # upstream's is `specify-cli`. Drop once plain `spec-kit` builds again.
-          (spec-kit.overridePythonAttrs { dontCheckPythonMetadata = true; })
           #> ERROR: Could not find a version that satisfies the requirement keyring<24.0,>=23.4 (from yubikey-manager) (from versions: none)
           #> ERROR: No matching distribution found for keyring<24.0,>=23.4
           # yubikey-manager
