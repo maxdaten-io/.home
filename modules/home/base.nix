@@ -85,6 +85,7 @@ in
           rename
           tldr
           antigravity-cli # agy
+          mistral-vibe # vibe
 
           mgrep
           #> ERROR: Could not find a version that satisfies the requirement keyring<24.0,>=23.4 (from yubikey-manager) (from versions: none)
