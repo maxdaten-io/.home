@@ -78,6 +78,10 @@
           ${if trace then "set -U fish_trace 2" else "set -e fish_trace"}
           set -U fish_greeting
           set __done_enabled
+        ''
+        + lib.optionalString isDarwin ''
+          # nix-darwin's set-environment resets PATH, dropping the folder Orca adds
+          fish_add_path --path --append /Applications/Orca.app/Contents/Resources/bin
         '';
 
         interactiveShellInit = ''
